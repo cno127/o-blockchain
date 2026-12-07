@@ -329,6 +329,13 @@ bool ValidateProviderSignature(const OTransactions::CUserVerificationData& data)
         return false;
     }
     
+    // From block 0 a provider key is the hybrid algorithm only (secp256k1 + ML-DSA-44, both must verify)
+    if (!provider_pubkey->IsProviderKey()) {
+        LogPrintf("O Validation: Provider %s has no hybrid (secp256k1 + ML-DSA-44) key\n",
+                 data.identity_provider.c_str());
+        return false;
+    }
+    
     // Verify provider signature using the hash of verification data
     uint256 hash = data.GetHash();
     bool valid = provider_pubkey->Verify(hash, data.provider_sig);
@@ -342,7 +349,7 @@ bool ValidateProviderSignature(const OTransactions::CUserVerificationData& data)
 }
 
 bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
-    if (data.user_sig.empty() || !data.o_pubkey.IsValid()) {
+    if (data.user_sig.empty() || !data.o_pubkey.IsUserKey()) {
         LogPrintf("O Validation: Invalid user signature data - empty sig or invalid pubkey\n");
         return false;
     }
@@ -352,7 +359,7 @@ bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
     uint256 hash = data.GetHash();
     
     // OKey::Verify checks the signature under the algorithm the key is labelled with
-    // (secp256k1 ECDSA is the only one defined; any other label fails)
+    // (a user key is secp256k1 ECDSA only, checked above)
     bool valid = data.o_pubkey.Verify(hash, data.user_sig);
     
     if (!valid) {

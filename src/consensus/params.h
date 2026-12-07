@@ -12,6 +12,7 @@
 #include <chrono>
 #include <limits>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace Consensus {
@@ -80,8 +81,24 @@ struct BIP9Deployment {
 /**
  * Parameters that influence chain consensus.
  */
+/**
+ * An identity provider that exists from block 0 (O proof of personhood).
+ * The list is part of the launch rules: changing it later is a network upgrade.
+ */
+struct OLaunchIdentityProvider {
+    std::string id;   //!< what a user verification names in its identity_provider field (at most 50 characters)
+    std::string name; //!< human-readable name
+    /** Hybrid key: 33-byte compressed secp256k1 key followed by the 1,312-byte ML-DSA-44 key (1,345 bytes). */
+    std::vector<unsigned char> key;
+};
+
 struct Params {
     uint256 hashGenesisBlock;
+    /**
+     * Identity providers whose approval (provider_sig of a user verification) is accepted from block 0.
+     * Empty on every network today: no provider has been named, so no approval can verify.
+     */
+    std::vector<OLaunchIdentityProvider> o_launch_identity_providers;
     int nSubsidyHalvingInterval;
     /**
      * Hashes of blocks that

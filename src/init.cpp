@@ -20,6 +20,7 @@
 #include <common/system.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/identity_provider_registry.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_business_db.h>
 #include <measurement/o_measurement_db.h>
@@ -1310,6 +1311,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 {
     const ArgsManager& args = *Assert(node.args);
     const CChainParams& chainparams = Params();
+
+    // O: the identity providers accepted from block 0 are the list of the chain parameters.
+    // Loaded before any block is checked.
+    if (!OConsensus::g_identity_provider_registry.LoadLaunchProviders(chainparams.GetConsensus().o_launch_identity_providers)) {
+        return InitError(Untranslated("The launch identity providers of the chain parameters are not valid."));
+    }
 
     auto opt_max_upload = ParseByteUnits(args.GetArg("-maxuploadtarget", DEFAULT_MAX_UPLOAD_TARGET), ByteUnit::M);
     if (!opt_max_upload) {

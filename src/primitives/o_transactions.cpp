@@ -37,7 +37,7 @@ bool CUserVerificationData::IsValid() const {
         return false;
     }
     
-    if (!o_pubkey.IsValid()) {
+    if (!o_pubkey.IsUserKey()) {
         return false;
     }
     
@@ -132,7 +132,7 @@ bool CWaterPriceMeasurementData::IsValid() const {
         return false;
     }
     
-    if (!measurer.IsValid()) {
+    if (!measurer.IsUserKey()) {
         return false;
     }
     
@@ -236,7 +236,7 @@ bool CExchangeRateMeasurementData::IsValid() const {
         return false;
     }
     
-    if (!measurer.IsValid()) {
+    if (!measurer.IsUserKey()) {
         return false;
     }
     
@@ -435,7 +435,7 @@ bool CMeasurementValidationData::IsValid() const {
         return false;
     }
     
-    if (!validator.IsValid()) {
+    if (!validator.IsUserKey()) {
         return false;
     }
     
@@ -532,7 +532,7 @@ bool CMeasurementInviteData::IsValid() const {
         return false;
     }
     
-    if (!invited_user.IsValid()) {
+    if (!invited_user.IsUserKey()) {
         return false;
     }
     

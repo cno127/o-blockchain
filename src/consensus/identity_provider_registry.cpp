@@ -127,7 +127,7 @@ bool IdentityProviderRegistry::AddToWhitelist(const std::string& provider_id) {
     }
     
     // Security: Only whitelist providers with valid public keys
-    if (!it->second.public_key.IsValid()) {
+    if (!it->second.public_key.IsProviderKey()) {
         LogPrintf("O Identity Provider: Cannot whitelist provider %s without valid public key\n",
                  provider_id.c_str());
         return false;
@@ -187,6 +187,42 @@ std::vector<IdentityProvider> IdentityProviderRegistry::GetActiveProviders() con
     return active;
 }
 
+bool IdentityProviderRegistry::LoadLaunchProviders(
+    const std::vector<Consensus::OLaunchIdentityProvider>& launch_providers) {
+    LOCK(m_mutex);
+    
+    // Check the whole list first: a bad entry must not leave half of the list loaded
+    std::set<std::string> seen;
+    for (const auto& launch : launch_providers) {
+        const IdentityProvider provider(launch.id, OKey(O_KEY_ALG_SECP256K1_MLDSA44, launch.key), launch.name);
+        if (!provider.IsValid() || launch.id.length() > 50) {
+            LogPrintf("O Identity Provider: Launch provider %s has no well-formed hybrid key\n", launch.id.c_str());
+            return false;
+        }
+        if (!seen.insert(launch.id).second) {
+            LogPrintf("O Identity Provider: Launch provider %s is listed twice\n", launch.id.c_str());
+            return false;
+        }
+        auto it = m_providers.find(launch.id);
+        if (it != m_providers.end() && !it->second.public_key.IsNull()) {
+            LogPrintf("O Identity Provider: Launch provider %s is already registered with a key\n", launch.id.c_str());
+            return false;
+        }
+    }
+    
+    for (const auto& launch : launch_providers) {
+        IdentityProvider provider(launch.id, OKey(O_KEY_ALG_SECP256K1_MLDSA44, launch.key), launch.name);
+        auto it = m_providers.find(launch.id);
+        if (it != m_providers.end()) provider.description = it->second.description;
+        m_providers[launch.id] = provider;
+        m_whitelist.insert(launch.id);
+        LogPrintf("O Identity Provider: Launch provider %s (%s) registered and whitelisted\n",
+                 launch.id.c_str(), launch.name.c_str());
+    }
+    
+    return true;
+}
+
 void IdentityProviderRegistry::InitializeDefaultProviders() {
     LOCK(m_mutex);
     
@@ -237,7 +273,8 @@ bool IdentityProviderRegistry::VerifyProviderSignature(
     }
     
     const OKey& pubkey = pubkey_opt.value();
-    bool valid = pubkey.Verify(hash, signature);
+    // From block 0 a provider key is the hybrid algorithm only: both signatures must verify
+    bool valid = pubkey.IsProviderKey() && pubkey.Verify(hash, signature);
     
     if (!valid) {
         LogPrintf("O Identity Provider: Signature verification failed for provider %s\n",
