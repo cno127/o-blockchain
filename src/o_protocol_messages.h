@@ -6,6 +6,7 @@
 #define BITCOIN_O_PROTOCOL_MESSAGES_H
 
 #include <measurement/measurement_system.h>
+#include <primitives/o_key.h>
 #include <pubkey.h>
 #include <serialize.h>
 #include <uint256.h>
@@ -71,7 +72,7 @@ public:
 class CGetMeasureInv
 {
 public:
-    CPubKey user_pubkey;  // Public key of the user requesting invites
+    OKey user_pubkey;     // Public key of the user requesting invites (algorithm byte + key)
     uint64_t nonce;        // Nonce to prevent replay attacks
 
     CGetMeasureInv() : nonce(0) {}

@@ -5,6 +5,7 @@
 #ifndef BITCOIN_CONSENSUS_IDENTITY_PROVIDER_REGISTRY_H
 #define BITCOIN_CONSENSUS_IDENTITY_PROVIDER_REGISTRY_H
 
+#include <primitives/o_key.h>
 #include <pubkey.h>
 #include <serialize.h>
 #include <sync.h>
@@ -26,7 +27,7 @@ namespace OConsensus {
 /** Identity Provider Metadata */
 struct IdentityProvider {
     std::string provider_id;        // Provider identifier (e.g., "brightid", "kyc_usa", "worldcoin")
-    CPubKey public_key;             // Provider's public key for signature verification
+    OKey public_key;                // Provider's public key for signature verification (algorithm byte + key)
     std::string name;               // Human-readable name
     std::string description;         // Provider description
     bool is_active;                  // Whether provider is currently active
@@ -78,7 +79,7 @@ public:
     std::optional<IdentityProvider> GetProvider(const std::string& provider_id) const;
     
     /** Get provider's public key */
-    std::optional<CPubKey> GetProviderPublicKey(const std::string& provider_id) const;
+    std::optional<OKey> GetProviderPublicKey(const std::string& provider_id) const;
     
     /** Check if provider is registered and active */
     bool IsProviderRegistered(const std::string& provider_id) const;

@@ -80,7 +80,7 @@ std::optional<IdentityProvider> IdentityProviderRegistry::GetProvider(
     return it->second;
 }
 
-std::optional<CPubKey> IdentityProviderRegistry::GetProviderPublicKey(
+std::optional<OKey> IdentityProviderRegistry::GetProviderPublicKey(
     const std::string& provider_id) const {
     auto provider = GetProvider(provider_id);
     if (!provider.has_value() || !provider->is_active) {
@@ -236,7 +236,7 @@ bool IdentityProviderRegistry::VerifyProviderSignature(
         return false;
     }
     
-    const CPubKey& pubkey = pubkey_opt.value();
+    const OKey& pubkey = pubkey_opt.value();
     bool valid = pubkey.Verify(hash, signature);
     
     if (!valid) {

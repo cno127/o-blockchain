@@ -320,7 +320,7 @@ static RPCHelpMan submitwaterpricetx()
             result.pushKV("currency", data.currency_code);
             result.pushKV("price", data.GetPriceAsDouble());
             result.pushKV("proof_type", data.proof_type);
-            result.pushKV("measurer", HexStr(data.measurer));
+            result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));
             
             return result;
         },
@@ -434,7 +434,7 @@ static RPCHelpMan submitexchangeratetx()
             result.pushKV("from_currency", data.from_currency);
             result.pushKV("to_currency", data.to_currency);
             result.pushKV("rate", data.GetRateAsDouble());
-            result.pushKV("measurer", HexStr(data.measurer));
+            result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));
             
             return result;
         },
@@ -548,7 +548,7 @@ static RPCHelpMan submitvalidationtx()
             result.pushKV("measurement_id", data.measurement_id.GetHex());
             result.pushKV("result", data.validation_result);
             result.pushKV("measurement_type", type_str);
-            result.pushKV("validator", HexStr(data.validator));
+            result.pushKV("validator", HexStr(data.validator.GetPubKey()));
             
             return result;
         },
@@ -633,7 +633,7 @@ static RPCHelpMan submitinvitetx()
             
             // Add extra info
             result.pushKV("invite_id", data.invite_id.GetHex());
-            result.pushKV("invited_user", HexStr(data.invited_user));
+            result.pushKV("invited_user", HexStr(data.invited_user.GetPubKey()));
             result.pushKV("measurement_type", type_str);
             result.pushKV("currency", data.currency_code);
             

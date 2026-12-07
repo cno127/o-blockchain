@@ -72,7 +72,7 @@ public:
     
     std::string GetProviderId() const override { return m_provider.provider_id; }
     std::string GetProviderName() const override { return m_provider.name; }
-    CPubKey GetPublicKey() const override { return m_provider.public_key; }
+    CPubKey GetPublicKey() const override { return m_provider.public_key.GetPubKey(); }
     
     bool VerifySignature(const uint256& hash, const std::vector<unsigned char>& signature) const override {
         if (!m_provider.public_key.IsValid()) {

@@ -5,6 +5,7 @@
 #ifndef BITCOIN_PRIMITIVES_O_TRANSACTIONS_H
 #define BITCOIN_PRIMITIVES_O_TRANSACTIONS_H
 
+#include <primitives/o_key.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <script/script.h>
@@ -50,7 +51,7 @@ public:
     std::vector<unsigned char> provider_sig; // Identity provider's signature
     int64_t timestamp;                       // When verification occurred
     int64_t expiration;                      // When verification expires (0 = never)
-    CPubKey o_pubkey;                        // O Blockchain public key to link
+    OKey o_pubkey;                           // O Blockchain public key to link (algorithm byte + key)
     std::vector<unsigned char> user_sig;     // User's signature (proves ownership of o_pubkey)
     
     CUserVerificationData()
@@ -95,7 +96,7 @@ class CWaterPriceMeasurementData {
 public:
     std::string currency_code;               // USD, EUR, JPY, etc.
     int64_t price;                           // Price * 1,000,000 (6 decimal places)
-    CPubKey measurer;                        // Who submitted the measurement
+    OKey measurer;                           // Who submitted the measurement (algorithm byte + key)
     int64_t timestamp;                       // When measured
     uint256 invite_id;                       // Measurement invitation ID
     std::string proof_type;                  // "url" or "gps_photo"
@@ -138,7 +139,7 @@ public:
     std::string from_currency;               // e.g., "OUSD"
     std::string to_currency;                 // e.g., "USD"
     int64_t exchange_rate;                   // Rate * 1,000,000 (6 decimal places)
-    CPubKey measurer;                        // Who submitted the measurement
+    OKey measurer;                           // Who submitted the measurement (algorithm byte + key)
     int64_t timestamp;                       // When measured
     uint256 invite_id;                       // Measurement invitation ID
     std::string proof_data;                  // Exchange platform URL or proof
@@ -179,7 +180,7 @@ class CMeasurementValidationData {
 public:
     uint256 measurement_id;                  // ID of measurement being validated
     OTxType measurement_type;                // WATER_PRICE or EXCHANGE_RATE
-    CPubKey validator;                       // Who is validating
+    OKey validator;                          // Who is validating (algorithm byte + key)
     bool validation_result;                  // true = valid, false = invalid
     int64_t timestamp;                       // When validated
     std::string validation_notes;            // Optional notes (e.g., why invalid)
@@ -218,7 +219,7 @@ public:
 class CMeasurementInviteData {
 public:
     uint256 invite_id;                       // Unique invitation ID
-    CPubKey invited_user;                    // Who is invited to measure
+    OKey invited_user;                       // Who is invited to measure (algorithm byte + key)
     uint8_t measurement_type;                // 0x02 (WATER_PRICE) or 0x03 (EXCHANGE_RATE)
     std::string currency_code;               // Currency to measure (optional for specific currency)
     int64_t created_at;                      // When invitation was created
