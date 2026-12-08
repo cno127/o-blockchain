@@ -461,11 +461,6 @@ bool ShouldTriggerStabilization(const CBlock& block, int height) {
     return false;
 }
 
-bool ValidateStabilizationTransactions(const CBlock& block, int height) {
-    CAmount expected = CalculateExpectedStabilization(block, height);
-    return expected >= 0;
-}
-
 CAmount CalculateExpectedStabilization(const CBlock& block, int height) {
     return g_stabilization_mining.CalculateStabilizationCoins(block, height);
 }
