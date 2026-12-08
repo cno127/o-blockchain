@@ -68,6 +68,7 @@ add_executable(test_bitcoin
   o_brightid_db_tests.cpp
   o_business_db_tests.cpp
   o_measurement_db_tests.cpp
+  o_mobile_api_request_tests.cpp
   orphanage_tests.cpp
   pcp_tests.cpp
   peerman_tests.cpp

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <rest/o_mobile_api.h>
+#include <rest/o_mobile_api_request.h>
 #include <rest.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
@@ -52,21 +53,13 @@ static bool WriteErrorResponse(HTTPRequest* req, const std::string& error_code, 
     return WriteJSONResponse(req, error, status);
 }
 
-// Helper to parse JSON request body
-static bool ParseJSONRequest(HTTPRequest* req, UniValue& json)
+// Write an error produced by the request parsing (rest/o_mobile_api_request.h)
+static bool WriteApiError(HTTPRequest* req, const OMobileApi::ApiError& err)
 {
-    std::string body = req->ReadBody();
-    if (body.empty()) {
-        return false;
-    }
-    
-    try {
-        json.read(body);
-        return true;
-    } catch (const std::exception& e) {
-        LogPrintf("REST API: Failed to parse JSON: %s\n", e.what());
-        return false;
-    }
+    req->WriteHeader("Content-Type", "application/json");
+    req->WriteHeader("Access-Control-Allow-Origin", "*"); // CORS for mobile apps
+    req->WriteReply(err.http_status, OMobileApi::ErrorToJSON(err).write() + "\n");
+    return true;
 }
 
 // Extract public key from URL path like /rest/api/v1/users/{publickey}/status
@@ -123,23 +116,18 @@ bool rest_user_register(const std::any& context, HTTPRequest* req, const std::st
         return WriteErrorResponse(req, "METHOD_NOT_ALLOWED", "Only POST method is allowed", HTTP_BAD_METHOD);
     }
     
-    UniValue json;
-    if (!ParseJSONRequest(req, json)) {
-        return WriteErrorResponse(req, "INVALID_JSON", "Invalid JSON in request body");
+    // Read and type-check the body: nothing below may throw outside the try block
+    OMobileApi::RegisterRequest body;
+    OMobileApi::ApiError body_error;
+    if (!OMobileApi::ParseRegisterRequest(req->ReadBody(), body, body_error)) {
+        return WriteApiError(req, body_error);
     }
-    
-    // Extract parameters
-    if (!json.exists("publickey") || !json.exists("government_id") || 
-        !json.exists("birth_currency") || !json.exists("country_code") || 
-        !json.exists("identity_proof")) {
-        return WriteErrorResponse(req, "MISSING_PARAMETERS", "Missing required parameters");
-    }
-    
-    std::string publickey_str = json["publickey"].get_str();
-    std::string government_id = json["government_id"].get_str();
-    std::string birth_currency = json["birth_currency"].get_str();
-    std::string country_code = json["country_code"].get_str();
-    std::string identity_proof = json["identity_proof"].get_str();
+
+    const std::string& publickey_str = body.publickey;
+    const std::string& government_id = body.government_id;
+    const std::string& birth_currency = body.birth_currency;
+    const std::string& country_code = body.country_code;
+    const std::string& identity_proof = body.identity_proof;
     
     // Get country legal restrictions
     auto policy = g_geographic_access_control.GetJurisdictionPolicy(country_code);
@@ -915,22 +903,13 @@ bool rest_measurements_submit_water(const std::any& context, HTTPRequest* req, c
         return WriteErrorResponse(req, "METHOD_NOT_ALLOWED", "Only POST method is allowed", HTTP_BAD_METHOD);
     }
     
-    UniValue json;
-    if (!ParseJSONRequest(req, json)) {
-        return WriteErrorResponse(req, "INVALID_JSON", "Invalid JSON in request body");
+    // Read and type-check the body (no exception may leave this handler)
+    OMobileApi::SubmitWaterRequest body;
+    OMobileApi::ApiError body_error;
+    if (!OMobileApi::ParseSubmitWaterRequest(req->ReadBody(), body, body_error)) {
+        return WriteApiError(req, body_error);
     }
-    
-    // Validate required fields
-    if (!json.exists("invite_id") || !json.exists("currency") || !json.exists("price") || 
-        !json.exists("source_type") || !json.exists("publickey")) {
-        return WriteErrorResponse(req, "MISSING_PARAMETERS", "Missing required parameters");
-    }
-    
-    std::string invite_id_str = json["invite_id"].get_str();
-    std::string currency = json["currency"].get_str();
-    double price = json["price"].get_real();
-    std::string source_type = json["source_type"].get_str();
-    std::string publickey_str = json["publickey"].get_str();
+    const std::string& invite_id_str = body.invite_id;
     
     uint256 invite_id;
     if (invite_id_str.length() != 64 || !IsHex(invite_id_str)) {
@@ -949,44 +928,9 @@ bool rest_measurements_submit_water(const std::any& context, HTTPRequest* req, c
         return WriteErrorResponse(req, "INVALID_INVITE", "Invalid or expired invitation");
     }
     
-    // Convert price to micro-units (6 decimal places)
-    int64_t price_micro = static_cast<int64_t>(price * 1000000);
-    
-    // Determine proof type and data
-    std::string proof_type = "url";
-    std::string proof_data = "";
-    
-    if (source_type == "user_online" || source_type == "bot_online") {
-        if (!json.exists("source_url")) {
-            return WriteErrorResponse(req, "MISSING_PARAMETERS", "source_url required for online measurements");
-        }
-        proof_type = "url";
-        proof_data = json["source_url"].get_str();
-    } else {
-        if (!json.exists("location")) {
-            return WriteErrorResponse(req, "MISSING_PARAMETERS", "location required for offline measurements");
-        }
-        proof_type = "gps_photo";
-        proof_data = json["location"].get_str();
-        if (json.exists("image_hash")) {
-            proof_data += ":" + json["image_hash"].get_str();
-        }
-    }
-    
-    // TODO: Create blockchain transaction via RPC call
-    // For now, return success with placeholder
-    
-    UniValue response(UniValue::VOBJ);
-    response.pushKV("success", true);
-    response.pushKV("measurement_id", GetRandHash().GetHex());
-    response.pushKV("validation_passed", true);
-    response.pushKV("validation_result", "passed");
-    response.pushKV("reward_amount", "10.00");
-    response.pushKV("reward_currency", "OUSD");
-    response.pushKV("txid", GetRandHash().GetHex());
-    response.pushKV("message", "Measurement submitted. Transaction creation requires wallet integration.");
-    
-    return WriteJSONResponse(req, response);
+    // No code path creates the measurement transaction yet: say so, instead of
+    // answering success with a made-up measurement id and transaction id.
+    return WriteApiError(req, OMobileApi::SubmitNotImplemented());
 }
 
 bool rest_measurements_submit_exchange(const std::any& context, HTTPRequest* req, const std::string& strReq)
@@ -995,22 +939,13 @@ bool rest_measurements_submit_exchange(const std::any& context, HTTPRequest* req
         return WriteErrorResponse(req, "METHOD_NOT_ALLOWED", "Only POST method is allowed", HTTP_BAD_METHOD);
     }
     
-    UniValue json;
-    if (!ParseJSONRequest(req, json)) {
-        return WriteErrorResponse(req, "INVALID_JSON", "Invalid JSON in request body");
+    // Read and type-check the body (no exception may leave this handler)
+    OMobileApi::SubmitExchangeRequest body;
+    OMobileApi::ApiError body_error;
+    if (!OMobileApi::ParseSubmitExchangeRequest(req->ReadBody(), body, body_error)) {
+        return WriteApiError(req, body_error);
     }
-    
-    // Validate required fields
-    if (!json.exists("invite_id") || !json.exists("from_currency") || !json.exists("to_currency") || 
-        !json.exists("exchange_rate") || !json.exists("publickey")) {
-        return WriteErrorResponse(req, "MISSING_PARAMETERS", "Missing required parameters");
-    }
-    
-    std::string invite_id_str = json["invite_id"].get_str();
-    std::string from_currency = json["from_currency"].get_str();
-    std::string to_currency = json["to_currency"].get_str();
-    double exchange_rate = json["exchange_rate"].get_real();
-    std::string publickey_str = json["publickey"].get_str();
+    const std::string& invite_id_str = body.invite_id;
     
     uint256 invite_id;
     if (invite_id_str.length() != 64 || !IsHex(invite_id_str)) {
@@ -1029,26 +964,9 @@ bool rest_measurements_submit_exchange(const std::any& context, HTTPRequest* req
         return WriteErrorResponse(req, "INVALID_INVITE", "Invalid or expired invitation");
     }
     
-    // Convert rate to micro-units
-    int64_t rate_micro = static_cast<int64_t>(exchange_rate * 1000000);
-    
-    std::string proof_data = "";
-    if (json.exists("source_url")) {
-        proof_data = json["source_url"].get_str();
-    }
-    
-    // TODO: Create blockchain transaction via RPC call
-    
-    UniValue response(UniValue::VOBJ);
-    response.pushKV("success", true);
-    response.pushKV("measurement_id", GetRandHash().GetHex());
-    response.pushKV("validation_passed", true);
-    response.pushKV("reward_amount", "10.00");
-    response.pushKV("reward_currency", "OUSD");
-    response.pushKV("txid", GetRandHash().GetHex());
-    response.pushKV("message", "Measurement submitted. Transaction creation requires wallet integration.");
-    
-    return WriteJSONResponse(req, response);
+    // No code path creates the measurement transaction yet: say so, instead of
+    // answering success with a made-up measurement id and transaction id.
+    return WriteApiError(req, OMobileApi::SubmitNotImplemented());
 }
 
 bool rest_notifications_measurements(const std::any& context, HTTPRequest* req, const std::string& strReq)
