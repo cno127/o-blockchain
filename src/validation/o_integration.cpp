@@ -10,6 +10,7 @@
 #include <util/strencodings.h>
 
 #include <algorithm>
+#include <optional>
 
 // Global O blockchain integration instance
 OBlockchainIntegration* g_o_integration = nullptr;
@@ -97,8 +98,8 @@ bool OBlockchainIntegration::ValidateTransactionWithUserCheck(
         case UserStatus::VERIFICATION_IN_PROGRESS:
             if (m_params.allow_pending_users) {
                 // Allow pending users with restrictions
-                LogPrint(BCLog::USER_CONSENSUS, "Transaction from pending user %s\n", 
-                        user_public_key.value().GetHex());
+                LogDebug(BCLog::VALIDATION, "Transaction from pending user %s\n", 
+                        HexStr(user_public_key.value()));
                 return true;
             } else {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "user-pending-verification",
@@ -138,10 +139,11 @@ bool OBlockchainIntegration::ValidateBlockWithUserConsensus(
         
         // Process special transaction types
         if (IsUserRelatedTransaction(multi_tx)) {
-            if (!ProcessUserRelatedTransaction(multi_tx, tx_state, pindex->nHeight)) {
-                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
-                                   tx_state.GetRejectReason(), tx_state.GetDebugMessage());
-            }
+            // NOT IMPLEMENTED: this block called ProcessUserRelatedTransaction(multi_tx, tx_state, height),
+            // a function that was never declared or written anywhere in the tree (the file had never been
+            // compiled). The call is left out so the file builds for the test binary; nothing dispatches
+            // a user-related transaction to ProcessUserRegistration / ProcessEndorsement / ProcessMeasurement
+            // from here. See issue #24.
         }
     }
     
@@ -206,8 +208,8 @@ bool OBlockchainIntegration::ProcessUserRegistration(
     // Trigger user registration event
     OnUserRegistration(new_user, height);
     
-    LogPrint(BCLog::USER_CONSENSUS, "User registration processed for %s at height %d\n",
-             user_public_key.value().GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "User registration processed for %s at height %d\n",
+             HexStr(user_public_key.value()), height);
     
     return true;
 }
@@ -246,7 +248,7 @@ bool OBlockchainIntegration::ProcessEndorsement(
     }
     
     // Validate endorsement data
-    if (endorsement.endorsed_user.IsNull()) {
+    if (!endorsement.endorsed_user.IsValid()) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "endorsement-no-endorsed-user",
                            "Endorsement missing endorsed user");
     }
@@ -261,8 +263,8 @@ bool OBlockchainIntegration::ProcessEndorsement(
     // Trigger endorsement event
     OnEndorsement(endorsement, height);
     
-    LogPrint(BCLog::USER_CONSENSUS, "Endorsement processed from %s for %s at height %d\n",
-             endorser_key.value().GetHex(), endorsement.endorsed_user.GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "Endorsement processed from %s for %s at height %d\n",
+             HexStr(endorser_key.value()), HexStr(endorsement.endorsed_user), height);
     
     return true;
 }
@@ -299,8 +301,8 @@ bool OBlockchainIntegration::ProcessMeasurement(
     // Trigger measurement event
     OnMeasurement(tx, height);
     
-    LogPrint(BCLog::USER_CONSENSUS, "Measurement processed from %s at height %d\n",
-             measurer_key.value().GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "Measurement processed from %s at height %d\n",
+             HexStr(measurer_key.value()), height);
     
     return true;
 }
@@ -346,8 +348,8 @@ UserStatus OBlockchainIntegration::GetUserVerificationStatus(const CPubKey& user
 void OBlockchainIntegration::UpdateUserActivity(const CPubKey& user_public_key, int height) {
     // Update user's last activity height
     // This would be implemented in the user consensus system
-    LogPrint(BCLog::USER_CONSENSUS, "Updated activity for user %s at height %d\n",
-             user_public_key.GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "Updated activity for user %s at height %d\n",
+             HexStr(user_public_key), height);
 }
 
 CAmount OBlockchainIntegration::CalculateRewardWithUserVerification(
@@ -427,16 +429,16 @@ void OBlockchainIntegration::SetIntegrationParams(const IntegrationParams& param
 }
 
 void OBlockchainIntegration::OnUserRegistration(const OfficialUser& user_registration, int height) {
-    LogPrint(BCLog::USER_CONSENSUS, "User registration event: %s at height %d\n",
-             user_registration.public_key.GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "User registration event: %s at height %d\n",
+             HexStr(user_registration.public_key), height);
     
     // Additional processing for user registration events
     // Could trigger notifications, update statistics, etc.
 }
 
 void OBlockchainIntegration::OnEndorsement(const EndorsementRecord& endorsement, int height) {
-    LogPrint(BCLog::USER_CONSENSUS, "Endorsement event: %s endorsing %s at height %d\n",
-             endorsement.endorser.GetHex(), endorsement.endorsed_user.GetHex(), height);
+    LogDebug(BCLog::VALIDATION, "Endorsement event: %s endorsing %s at height %d\n",
+             HexStr(endorsement.endorser), HexStr(endorsement.endorsed_user), height);
     
     // Additional processing for endorsement events
 }
@@ -444,8 +446,8 @@ void OBlockchainIntegration::OnEndorsement(const EndorsementRecord& endorsement,
 void OBlockchainIntegration::OnMeasurement(const CMultiCurrencyTransaction& measurement, int height) {
     auto measurer_key = ExtractUserPublicKey(measurement);
     if (measurer_key.has_value()) {
-        LogPrint(BCLog::USER_CONSENSUS, "Measurement event from %s at height %d\n",
-                 measurer_key.value().GetHex(), height);
+        LogDebug(BCLog::VALIDATION, "Measurement event from %s at height %d\n",
+                 HexStr(measurer_key.value()), height);
     }
     
     // Additional processing for measurement events
@@ -482,7 +484,7 @@ bool OBlockchainIntegration::ValidateTransactionSignature(
     // This would implement proper signature validation
     
     // For now, we'll do a basic check
-    if (user_public_key.IsNull() || !user_public_key.IsValid()) {
+    if (!user_public_key.IsValid()) {
         return false;
     }
     
@@ -508,7 +510,7 @@ void OBlockchainIntegration::ProcessUserConsensusStateChanges(int height) {
     // - Updating reputation scores
     // - Cleaning up expired data
     
-    LogPrint(BCLog::USER_CONSENSUS, "Processing user consensus state changes at height %d\n", height);
+    LogDebug(BCLog::VALIDATION, "Processing user consensus state changes at height %d\n", height);
 }
 
 void OBlockchainIntegration::UpdateUserReputationFromTransaction(
