@@ -15,6 +15,7 @@
 #include <core_io.h>
 #include <key_io.h>
 #include <policy/policy.h>
+#include <primitives/o_sign.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <rpc/blockchain.h>
@@ -180,7 +181,7 @@ static RPCHelpMan submituserverificationtx()
                     if (provider->GetKey(*keyid_for_signing, private_key)) {
                         uint256 hash = data.GetHash();
                         std::vector<unsigned char> signature_vec;
-                        if (private_key.SignCompact(hash, signature_vec)) {
+                        if (OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                             data.user_sig = signature_vec;
                         }
                     }
@@ -299,7 +300,7 @@ static RPCHelpMan submitwaterpricetx()
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign measurement");
             }
             
@@ -413,7 +414,7 @@ static RPCHelpMan submitexchangeratetx()
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign measurement");
             }
             
@@ -527,7 +528,7 @@ static RPCHelpMan submitvalidationtx()
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign validation");
             }
             
