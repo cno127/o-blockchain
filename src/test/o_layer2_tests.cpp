@@ -10,6 +10,7 @@
 #include <o_layer2/payment_state.h>
 #include <o_layer2/service.h>
 
+#include <crypto/sha256.h>
 #include <key.h>
 #include <pubkey.h>
 #include <uint256.h>
@@ -878,6 +879,194 @@ BOOST_AUTO_TEST_CASE(service_queue_batches_requests_and_replay)
         BOOST_CHECK(!s.Load(error) && !error.empty());
     }
     std::remove(log.c_str());
+}
+
+// Step 3: one batch maker; followers re-run its batches and apply them only when they reach the root announced
+// (o_layer2/service.h, ReceiveBatch). The test is the carrier: it hands the bytes from one Service to another.
+BOOST_AUTO_TEST_CASE(followers_rerun_the_makers_batches)
+{
+    const ECC_Context ecc;
+    const std::string flog = (std::filesystem::temp_directory_path() / ("o_layer2_net_" + std::to_string(static_cast<long long>(std::time(nullptr))) + "_" + std::to_string(static_cast<long long>(std::clock())) + ".log")).string();
+    std::remove(flog.c_str());
+    const AccountId wallet = Acct(1), merchant = Acct(2), converter = Acct(3);
+    auto submit = [](Service& s, Op op, Hash256& id) {
+        if (op.auth.sig.empty()) Sign(op, KnownAccounts().at(op.from), s.InstanceId());
+        return s.Submit(SerializeOp(op), id);
+    };
+    Hash256 id{}, dep_id{};
+    Service maker(INSTANCE, "");
+    auto announce = [&](uint64_t n) {
+        std::vector<uint8_t> a;
+        BOOST_REQUIRE(maker.GetAnnouncement(n, a));
+        return a;
+    };
+    auto carry_ops = [&](const Service& from) {
+        for (const std::vector<uint8_t>& op : from.PendingOps()) {
+            Hash256 x{};
+            maker.Submit(op, x);
+        }
+    };
+    auto same_accounts = [&](const Service& s) {
+        for (const AccountId& a : {wallet, merchant, converter}) {
+            if (s.GetAccount(a).balances != maker.GetAccount(a).balances || s.GetAccount(a).nonce != maker.GetAccount(a).nonce) return false;
+        }
+        return s.Root() == maker.Root() && s.BatchCount() == maker.BatchCount();
+    };
+    {
+        Service f1(INSTANCE, flog, Role::FOLLOWER), f2(INSTANCE, "", Role::FOLLOWER);
+        std::string error;
+        BOOST_REQUIRE(f1.Load(error));
+        BOOST_CHECK(maker.GetRole() == Role::MAKER && f1.GetRole() == Role::FOLLOWER);
+        BOOST_CHECK(maker.Replication().role == Role::MAKER && f1.Replication().role == Role::FOLLOWER && f1.Replication().in_step);
+
+        // a follower makes no batch and sets no rates; an operation handed to it is checked and held for the maker
+        BOOST_CHECK(maker.SetRates(TestRates()));
+        BOOST_CHECK(!f1.SetRates(TestRates()) && f1.Rates().empty());
+        BOOST_CHECK(submit(f1, Deposit(wallet, USD, 5000, 0), dep_id) == SubmitError::NONE);
+        Op forged = Pay(wallet, merchant, USD, 10, 1);
+        Sign(forged, 2, INSTANCE);
+        BOOST_CHECK(submit(f1, forged, id) == SubmitError::BAD_SIGNATURE); // checked at the follower's door too
+        const MadeBatch not_made = f1.MakeBatch();
+        BOOST_CHECK(!not_made.made && !not_made.error.empty());
+        BOOST_CHECK(f1.BatchCount() == 0 && f1.Queued() == 1 && f1.PendingOps().size() == 1);
+        carry_ops(f1);
+        BOOST_CHECK_EQUAL(maker.Queued(), 1U);
+        BOOST_CHECK(submit(maker, Deposit(converter, EUR, 4000, 0), id) == SubmitError::NONE);
+        BOOST_CHECK(submit(maker, SetConverter(converter, 1, 1), id) == SubmitError::NONE);
+        BOOST_REQUIRE(maker.MakeBatch().made); // batch 1
+
+        // the maker takes no batch; nobody announces a batch it does not hold
+        BOOST_CHECK(maker.ReceiveBatch(announce(1)).error == ReceiveError::NOT_FOLLOWER);
+        std::vector<uint8_t> nothing;
+        BOOST_CHECK(!maker.GetAnnouncement(0, nothing) && !maker.GetAnnouncement(2, nothing) && !f1.GetAnnouncement(1, nothing));
+
+        // batch 1 reaches the follower: re-run, same root, applied; what it held for the maker leaves its queue
+        ReceiveResult r = f1.ReceiveBatch(announce(1));
+        BOOST_CHECK(r.error == ReceiveError::NONE && r.number == 1 && r.operations == 3 && r.applied == 3 && r.root == maker.Root());
+        BOOST_CHECK(same_accounts(f1) && f1.Queued() == 0 && f1.GetOp(dep_id).state == OpState::APPLIED && f1.GetOp(dep_id).batch == 1);
+        BOOST_CHECK_EQUAL(f1.Rates().size(), 3U); // the rates are the batch's
+        BOOST_CHECK(f1.GetAccount(wallet).balances.size() == 1 && f1.GetAccount(wallet).balances[0].second == 5000);
+        // the same batch again: already held, not a refusal
+        r = f1.ReceiveBatch(announce(1));
+        BOOST_CHECK(r.error == ReceiveError::ALREADY_HELD && f1.Replication().refusals == 0 && f1.Replication().in_step && f1.BatchCount() == 1);
+
+        BOOST_CHECK(submit(maker, Pay(wallet, merchant, USD, 300, 1), id) == SubmitError::NONE);
+        BOOST_REQUIRE(maker.MakeBatch().made); // batch 2
+        BOOST_CHECK(submit(maker, PayConvert(wallet, merchant, converter, USD, 1000, EUR, 900, 2), id) == SubmitError::NONE);
+        BOOST_REQUIRE(maker.MakeBatch().made); // batch 3
+
+        // every refusal: the follower stays on batch 1, counts the refusal, names the reason, is out of step
+        const Hash256 root1 = f1.Root();
+        auto refused = [&](const std::vector<uint8_t>& bytes, ReceiveError want) {
+            const uint64_t before = f1.Replication().refusals;
+            const ReceiveResult x = f1.ReceiveBatch(bytes);
+            const ReplicationView v = f1.Replication();
+            return x.error == want && x.root == root1 && f1.Root() == root1 && f1.BatchCount() == 1 && v.refusals == before + 1 && !v.in_step && v.last_reason == want && v.last_batch == 1;
+        };
+        BOOST_CHECK(refused(announce(3), ReceiveError::GAP)); // batch 2 skipped
+        BOOST_CHECK_EQUAL(f1.Replication().last_refused_number, 3U);
+
+        const std::vector<uint8_t> good2 = announce(2);
+        Announcement a;
+        BOOST_REQUIRE(ParseAnnouncement(good2, a));
+        BOOST_CHECK(SerializeAnnouncement(a) == good2 && a.number == 2 && a.instance == INSTANCE && a.prev_root == root1);
+        std::vector<uint8_t> bytes = good2;
+        bytes.push_back(0);
+        BOOST_CHECK(refused(bytes, ReceiveError::MALFORMED));
+        bytes = good2;
+        bytes.pop_back();
+        BOOST_CHECK(refused(bytes, ReceiveError::MALFORMED));
+        bytes = good2;
+        bytes[0] ^= 1;
+        BOOST_CHECK(refused(bytes, ReceiveError::MALFORMED));
+        bytes = good2;
+        bytes[4] = 2; // another version of the announcement
+        BOOST_CHECK(refused(bytes, ReceiveError::MALFORMED));
+        BOOST_CHECK(refused({}, ReceiveError::MALFORMED));
+        Announcement x = a;
+        x.batch.push_back(0); // the announcement is well formed, its batch is not
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::MALFORMED));
+        x = a;
+        x.instance = Instance(2);
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::WRONG_INSTANCE));
+        x = a;
+        x.number = 3; // not the number written in the batch
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::INCONSISTENT));
+        x = a;
+        x.prev_root[0] ^= 1; // not the root written in the batch
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::INCONSISTENT));
+        x = a;
+        x.prev_batch_hash[0] ^= 1;
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::WRONG_PREVIOUS_BATCH));
+        x = a;
+        x.post_root[0] ^= 1; // a maker that announces a root the batch does not give
+        BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::ROOT_MISMATCH));
+        Batch inner;
+        BOOST_REQUIRE(ParseBatch(a.batch, inner));
+        {
+            Batch b = inner; // built on another state, and announced so
+            b.prev_root[0] ^= 1;
+            x = a;
+            x.batch = SerializeBatch(b);
+            x.prev_root = b.prev_root;
+            BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::WRONG_PREV_ROOT));
+            b = inner; // one operation changed after its account signed it: the follower checks every signature itself
+            b.ops[0].amount = 3000;
+            x = a;
+            x.batch = SerializeBatch(b);
+            BOOST_CHECK(refused(SerializeAnnouncement(x), ReceiveError::BATCH_REFUSED));
+            BOOST_CHECK(f1.Replication().last_batch_error == BatchError::BAD_SIGNATURE);
+            Hash256 h{};
+            CSHA256().Write(x.batch.data(), x.batch.size()).Finalize(h.data());
+            BOOST_CHECK(f1.Replication().last_refused_hash == h && f1.Replication().last_refused_number == 2);
+        }
+        {
+            // a second, different batch under a number the follower holds (another maker, same instance)
+            Service other(INSTANCE, "");
+            BOOST_CHECK(other.SetRates(TestRates()));
+            BOOST_CHECK(submit(other, Deposit(converter, EUR, 4000, 0), id) == SubmitError::NONE);
+            BOOST_REQUIRE(other.MakeBatch().made);
+            std::vector<uint8_t> rival;
+            BOOST_REQUIRE(other.GetAnnouncement(1, rival));
+            BOOST_CHECK(refused(rival, ReceiveError::CONFLICT));
+        }
+        BOOST_CHECK(f1.GetAccount(merchant).balances.empty()); // nothing of all that moved anything
+
+        // the batches as made, in order: applied, in step again; a follower that starts late ends on the same state
+        r = f1.ReceiveBatch(good2);
+        BOOST_CHECK(r.error == ReceiveError::NONE && f1.Replication().in_step && f1.Replication().refusals > 10);
+        BOOST_CHECK(f1.ReceiveBatch(announce(3)).error == ReceiveError::NONE && same_accounts(f1));
+        BOOST_CHECK(f2.ReceiveBatch(announce(2)).error == ReceiveError::GAP && f2.BatchCount() == 0);
+        for (uint64_t n = 1; n <= 3; ++n) BOOST_CHECK(f2.ReceiveBatch(announce(n)).error == ReceiveError::NONE);
+        BOOST_CHECK(same_accounts(f2) && f2.Replication().in_step);
+        // a follower hands on what it holds: byte for byte the maker's announcement
+        std::vector<uint8_t> from_follower;
+        BOOST_CHECK(f2.GetAnnouncement(2, from_follower) && from_follower == good2);
+    }
+    {
+        // the follower restarts: its log replays to the maker's state, and it goes on
+        Service f1(INSTANCE, flog, Role::FOLLOWER);
+        std::string error;
+        BOOST_REQUIRE(f1.Load(error));
+        BOOST_CHECK(same_accounts(f1) && f1.BatchCount() == 3);
+        Hash256 next_id{}, later_id{};
+        BOOST_CHECK(submit(f1, Pay(wallet, merchant, USD, 1, 3), next_id) == SubmitError::NONE);
+        carry_ops(f1);
+        BOOST_CHECK(submit(f1, Pay(wallet, merchant, USD, 2, 4), later_id) == SubmitError::NONE); // not carried yet
+        BOOST_REQUIRE(maker.MakeBatch().made); // batch 4
+        BOOST_CHECK(f1.ReceiveBatch(announce(4)).error == ReceiveError::NONE && same_accounts(f1));
+        BOOST_CHECK(f1.GetOp(next_id).state == OpState::APPLIED && f1.GetOp(later_id).state == OpState::QUEUED && f1.Queued() == 1);
+        std::vector<uint8_t> replayed;
+        BOOST_CHECK(f1.GetAnnouncement(2, replayed) && replayed == announce(2));
+    }
+    {
+        // another instance takes nothing; a follower that cannot store a good batch does not apply it and blames nobody
+        Service elsewhere(Instance(2), "", Role::FOLLOWER);
+        BOOST_CHECK(elsewhere.ReceiveBatch(announce(1)).error == ReceiveError::WRONG_INSTANCE && elsewhere.BatchCount() == 0);
+        Service no_disk(INSTANCE, "/o_layer2_no_such_directory/follower.log", Role::FOLLOWER);
+        BOOST_CHECK(no_disk.ReceiveBatch(announce(1)).error == ReceiveError::LOG_FAILED && no_disk.BatchCount() == 0 && no_disk.Replication().refusals == 0);
+    }
+    std::remove(flog.c_str());
 }
 
 // Fixed results: the same values must come out of every compiler, standard library and machine.

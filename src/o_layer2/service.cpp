@@ -75,6 +75,10 @@ bool RatesWellFormed(const std::vector<Rate>& rates)
     return true;
 }
 
+constexpr uint8_t ANNOUNCEMENT_MAGIC[4] = {'O', 'L', '2', 'N'};
+constexpr uint8_t ANNOUNCEMENT_VERSION = 1;
+constexpr size_t ANNOUNCEMENT_FIXED_SIZE = 4 + 1 + 32 + 8 + 32 + 32 + 32 + 4;
+
 bool IsZero(const Hash256& h)
 {
     for (uint8_t b : h) {
@@ -85,7 +89,54 @@ bool IsZero(const Hash256& h)
 
 } // namespace
 
-Service::Service(const Hash256& instance_id, std::string log_path) : m_state(instance_id), m_log_path(std::move(log_path)) {}
+std::vector<uint8_t> SerializeAnnouncement(const Announcement& a)
+{
+    std::vector<uint8_t> v(ANNOUNCEMENT_MAGIC, ANNOUNCEMENT_MAGIC + 4);
+    v.push_back(ANNOUNCEMENT_VERSION);
+    v.insert(v.end(), a.instance.begin(), a.instance.end());
+    PutLE(v, a.number, 8);
+    v.insert(v.end(), a.prev_batch_hash.begin(), a.prev_batch_hash.end());
+    v.insert(v.end(), a.prev_root.begin(), a.prev_root.end());
+    v.insert(v.end(), a.post_root.begin(), a.post_root.end());
+    PutLE(v, a.batch.size(), 4);
+    v.insert(v.end(), a.batch.begin(), a.batch.end());
+    return v;
+}
+
+bool ParseAnnouncement(const std::vector<uint8_t>& v, Announcement& out)
+{
+    if (v.size() < ANNOUNCEMENT_FIXED_SIZE) return false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (v[i] != ANNOUNCEMENT_MAGIC[i]) return false;
+    }
+    if (v[4] != ANNOUNCEMENT_VERSION) return false;
+    size_t pos = 5;
+    for (size_t i = 0; i < 32; ++i) out.instance[i] = v[pos + i];
+    pos += 32;
+    out.number = GetLE(v, pos, 8);
+    pos += 8;
+    for (size_t i = 0; i < 32; ++i) out.prev_batch_hash[i] = v[pos + i];
+    pos += 32;
+    for (size_t i = 0; i < 32; ++i) out.prev_root[i] = v[pos + i];
+    pos += 32;
+    for (size_t i = 0; i < 32; ++i) out.post_root[i] = v[pos + i];
+    pos += 32;
+    const size_t n = GetLE(v, pos, 4);
+    pos += 4;
+    if (v.size() - pos != n) return false;
+    out.batch.assign(v.begin() + static_cast<std::ptrdiff_t>(pos), v.end());
+    return true;
+}
+
+Service::Service(const Hash256& instance_id, std::string log_path, Role role) : m_state(instance_id), m_log_path(std::move(log_path)), m_role(role) {}
+
+// A batch that applied (made here, received, or replayed from the log): keep its bytes and roots, index its operations.
+// Call BEFORE m_state moves to the state after the batch.
+void Service::Hold(const std::vector<uint8_t>& bytes, const Batch& batch, const BatchResult& result)
+{
+    m_batches.push_back(HeldBatch{bytes, result.batch_hash, batch.prev_root, result.root});
+    Index(batch, result);
+}
 
 bool Service::AppendLog(uint8_t type, const std::vector<uint8_t>& payload)
 {
@@ -132,7 +183,7 @@ bool Service::Load(std::string& error)
                 return false;
             }
             m_rates = batch.rates;
-            Index(batch, r);
+            Hold(payload, batch, r);
         } else if (type == LOG_REQUEST) {
             PaymentRequest request;
             if (!ParseRequest(payload, request) || m_requests.count(request.id) != 0) {
@@ -182,7 +233,7 @@ OpInfo Service::GetOp(const Hash256& op_id) const
 
 bool Service::SetRates(const std::vector<Rate>& rates)
 {
-    if (!RatesWellFormed(rates)) return false;
+    if (m_role != Role::MAKER || !RatesWellFormed(rates)) return false;
     std::lock_guard<std::mutex> lock(m_mutex);
     m_rates = rates;
     return true;
@@ -231,6 +282,10 @@ MadeBatch Service::MakeBatch()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     MadeBatch made;
+    if (m_role != Role::MAKER) {
+        made.error = "this node is a follower: only the batch maker makes batches";
+        return made;
+    }
     if (m_queue.empty()) return made;
 
     const size_t n = m_queue.size() < MAX_BATCH_OPS ? m_queue.size() : MAX_BATCH_OPS;
@@ -254,7 +309,7 @@ MadeBatch Service::MakeBatch()
     }
     m_state = std::move(next);
     m_queue.erase(m_queue.begin(), m_queue.begin() + static_cast<std::ptrdiff_t>(n));
-    Index(batch, result);
+    Hold(bytes, batch, result);
 
     made.made = true;
     made.number = batch.number;
@@ -262,6 +317,123 @@ MadeBatch Service::MakeBatch()
     for (OpStatus s : result.statuses) made.applied += s == OpStatus::OK ? 1 : 0;
     made.root = result.root;
     return made;
+}
+
+bool Service::GetAnnouncement(uint64_t number, std::vector<uint8_t>& out) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (number == 0 || number > m_batches.size()) return false;
+    const HeldBatch& held = m_batches[number - 1];
+    Announcement a;
+    a.instance = m_state.InstanceId();
+    a.number = number;
+    if (number > 1) a.prev_batch_hash = m_batches[number - 2].hash;
+    a.prev_root = held.prev_root;
+    a.post_root = held.post_root;
+    a.batch = held.bytes;
+    out = SerializeAnnouncement(a);
+    return true;
+}
+
+ReceiveResult Service::Refuse(ReceiveResult r, const Hash256& batch_hash)
+{
+    m_in_step = false;
+    ++m_refusals;
+    m_last_reason = r.error;
+    m_last_batch_error = r.batch_error;
+    m_last_refused_number = r.number;
+    m_last_refused_hash = batch_hash;
+    return r;
+}
+
+ReceiveResult Service::ReceiveBatch(const std::vector<uint8_t>& announcement_bytes)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ReceiveResult r;
+    r.root = m_state.Root();
+    if (m_role != Role::FOLLOWER) {
+        r.error = ReceiveError::NOT_FOLLOWER;
+        return r;
+    }
+    const auto refuse = [&](ReceiveError e, const Hash256& hash) {
+        r.error = e;
+        return Refuse(r, hash);
+    };
+
+    Announcement a;
+    if (!ParseAnnouncement(announcement_bytes, a)) return refuse(ReceiveError::MALFORMED, Hash256{});
+    r.number = a.number;
+    const Hash256 hash = Sha256(a.batch);
+    if (a.instance != m_state.InstanceId()) return refuse(ReceiveError::WRONG_INSTANCE, hash);
+    Batch batch;
+    if (!ParseBatch(a.batch, batch)) return refuse(ReceiveError::MALFORMED, hash);
+    if (batch.number != a.number || batch.prev_root != a.prev_root) return refuse(ReceiveError::INCONSISTENT, hash);
+
+    const uint64_t held = m_batches.size();
+    if (a.number >= 1 && a.number <= held) {
+        if (m_batches[a.number - 1].hash == hash) {
+            r.error = ReceiveError::ALREADY_HELD;
+            return r;
+        }
+        return refuse(ReceiveError::CONFLICT, hash);
+    }
+    if (a.number != held + 1) return refuse(ReceiveError::GAP, hash);
+    if (a.prev_batch_hash != (held == 0 ? Hash256{} : m_batches[held - 1].hash)) return refuse(ReceiveError::WRONG_PREVIOUS_BATCH, hash);
+    if (a.prev_root != m_state.Root()) return refuse(ReceiveError::WRONG_PREV_ROOT, hash);
+
+    // Re-run on a copy: every signature is checked again by the executor, nothing is taken from the maker's word.
+    PaymentState next = m_state;
+    const BatchResult result = next.ApplyBatch(a.batch);
+    if (result.error != BatchError::NONE) {
+        r.batch_error = result.error;
+        return refuse(ReceiveError::BATCH_REFUSED, hash);
+    }
+    if (result.root != a.post_root) return refuse(ReceiveError::ROOT_MISMATCH, hash);
+    if (!AppendLog(LOG_BATCH, a.batch)) {
+        r.error = ReceiveError::LOG_FAILED; // this node's own fault, not a word against the batch
+        return r;
+    }
+
+    m_state = std::move(next);
+    m_rates = batch.rates;
+    Hold(a.batch, batch, result);
+    // What waited here for the maker and is now in a batch leaves the queue.
+    std::vector<QueuedOp> still;
+    for (QueuedOp& q : m_queue) {
+        const auto it = m_ops.find(q.id);
+        if (it != m_ops.end() && it->second.state == OpState::QUEUED) still.push_back(std::move(q));
+    }
+    m_queue = std::move(still);
+    m_in_step = true;
+
+    r.operations = batch.ops.size();
+    for (OpStatus s : result.statuses) r.applied += s == OpStatus::OK ? 1 : 0;
+    r.root = result.root;
+    return r;
+}
+
+ReplicationView Service::Replication() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ReplicationView v;
+    v.role = m_role;
+    v.last_batch = m_batches.size();
+    if (!m_batches.empty()) v.last_batch_hash = m_batches.back().hash;
+    v.in_step = m_in_step;
+    v.refusals = m_refusals;
+    v.last_reason = m_last_reason;
+    v.last_batch_error = m_last_batch_error;
+    v.last_refused_number = m_last_refused_number;
+    v.last_refused_hash = m_last_refused_hash;
+    return v;
+}
+
+std::vector<std::vector<uint8_t>> Service::PendingOps() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::vector<uint8_t>> out;
+    for (const QueuedOp& q : m_queue) out.push_back(SerializeOp(q.op));
+    return out;
 }
 
 bool Service::CreateRequest(const AccountId& payee, CurrencyId currency, Amount amount, const std::string& reference, PaymentRequest& out)

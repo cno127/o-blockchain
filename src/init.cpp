@@ -656,6 +656,8 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-blockversion=<n>", "Override block version to test forking scenarios", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg("-rest", strprintf("Accept public REST requests (default: %u)", DEFAULT_REST_ENABLE), ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
+    argsman.AddArg(O_LAYER2_ROLE_ARG, "Layer 2 PROTOTYPE: \"maker\" = this node makes the batches (exactly one per test network), \"follower\" = it re-runs the batches handed to it and makes none (default: maker)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(O_LAYER2_MAKER_ARG, "Layer 2 PROTOTYPE, on a follower: a note of who the batch maker is, shown in its answers (free text, never used to connect)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg(O_LAYER2_PROTOTYPE_ARG, "Run the Layer 2 PROTOTYPE instance of this node and answer its l2* commands. No real value: test networks only, refused on mainnet (default: 0)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-rpcallowip=<ip>", "Allow JSON-RPC connections from specified source. Valid values for <ip> are a single IP (e.g. 1.2.3.4), a network/netmask (e.g. 1.2.3.4/255.255.255.0), a network/CIDR (e.g. 1.2.3.4/24), all ipv4 (0.0.0.0/0), or all ipv6 (::/0). This option can be specified multiple times", ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
     argsman.AddArg("-rpcauth=<userpw>", "Username and HMAC-SHA-256 hashed password for JSON-RPC connections. The field <userpw> comes in the format: <USERNAME>:<SALT>$<HASH>. A canonical python script is included in share/rpcauth. The client then connects normally using the rpcuser=<USERNAME>/rpcpassword=<PASSWORD> pair of arguments. This option can be specified multiple times", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::RPC);
@@ -1745,7 +1747,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // The Layer 2 PROTOTYPE instance (test option, off by default, refused on mainnet above)
     if (args.GetBoolArg(O_LAYER2_PROTOTYPE_ARG, false)) {
         std::string l2_error;
-        if (!StartOLayer2Prototype(Params().GenesisBlock().GetHash(), fs::PathToString(args.GetDataDirNet() / "o_layer2_prototype.log"), l2_error)) {
+        const std::string l2_role = args.GetArg(O_LAYER2_ROLE_ARG, "maker");
+        if (l2_role != "maker" && l2_role != "follower") {
+            return InitError(Untranslated("-olayer2role must be \"maker\" or \"follower\"."));
+        }
+        if (!StartOLayer2Prototype(Params().GenesisBlock().GetHash(), fs::PathToString(args.GetDataDirNet() / "o_layer2_prototype.log"), l2_role == "follower", args.GetArg(O_LAYER2_MAKER_ARG, ""), l2_error)) {
             return InitError(Untranslated("Layer 2 prototype: " + l2_error));
         }
         LogPrintf("Layer 2 PROTOTYPE instance started (test option %s, no real value)\n", O_LAYER2_PROTOTYPE_ARG);

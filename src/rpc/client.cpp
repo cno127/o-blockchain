@@ -34,6 +34,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "utxoupdatepsbt", 1, "descriptors" },
     { "generatetoaddress", 0, "nblocks" },
     { "l2setrates", 0, "rates" },
+    { "l2getbatch", 0, "number" },
     { "l2createpaymentrequest", 1, "currency" },
     { "l2createpaymentrequest", 2, "amount" },
     { "generatetoaddress", 2, "maxtries" },

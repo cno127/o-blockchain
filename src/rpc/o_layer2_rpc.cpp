@@ -29,6 +29,7 @@ namespace {
 using o_layer2::Hash256;
 
 std::unique_ptr<o_layer2::Service> g_o_layer2;
+std::string g_o_layer2_maker_note; //!< -olayer2maker: text only
 
 const std::string PROTOTYPE_NOTE =
     "\nLayer 2 PROTOTYPE, test networks only (node option -olayer2prototype=1). Deposits and withdrawals are test credits\n"
@@ -44,6 +45,49 @@ o_layer2::Service& EnsureLayer2()
 }
 
 std::string Hex(const Hash256& h) { return HexStr(h); }
+
+void EnsureMaker(const o_layer2::Service& l2)
+{
+    if (l2.GetRole() == o_layer2::Role::MAKER) return;
+    throw JSONRPCError(RPC_MISC_ERROR, "This node is a Layer 2 follower: only the batch maker does this" +
+                                           (g_o_layer2_maker_note.empty() ? std::string{} : " (batch maker: " + g_o_layer2_maker_note + ")"));
+}
+
+const char* ReceiveName(o_layer2::ReceiveError e)
+{
+    switch (e) {
+    case o_layer2::ReceiveError::NONE: return "";
+    case o_layer2::ReceiveError::ALREADY_HELD: return "already_held";
+    case o_layer2::ReceiveError::NOT_FOLLOWER: return "not_follower";
+    case o_layer2::ReceiveError::MALFORMED: return "malformed";
+    case o_layer2::ReceiveError::WRONG_INSTANCE: return "wrong_instance";
+    case o_layer2::ReceiveError::INCONSISTENT: return "inconsistent";
+    case o_layer2::ReceiveError::CONFLICT: return "conflict";
+    case o_layer2::ReceiveError::GAP: return "gap";
+    case o_layer2::ReceiveError::WRONG_PREVIOUS_BATCH: return "wrong_previous_batch";
+    case o_layer2::ReceiveError::WRONG_PREV_ROOT: return "wrong_prev_root";
+    case o_layer2::ReceiveError::BATCH_REFUSED: return "batch_refused";
+    case o_layer2::ReceiveError::ROOT_MISMATCH: return "root_mismatch";
+    case o_layer2::ReceiveError::LOG_FAILED: return "log_failed";
+    }
+    return "unknown";
+}
+
+const char* ReceiveText(o_layer2::ReceiveError e)
+{
+    switch (e) {
+    case o_layer2::ReceiveError::MALFORMED: return "not the byte form of a batch announcement";
+    case o_layer2::ReceiveError::WRONG_INSTANCE: return "made for another instance";
+    case o_layer2::ReceiveError::INCONSISTENT: return "the announcement does not describe its own batch";
+    case o_layer2::ReceiveError::CONFLICT: return "a different batch under a number this node already holds";
+    case o_layer2::ReceiveError::GAP: return "not the next batch: this node misses the batches before it";
+    case o_layer2::ReceiveError::WRONG_PREVIOUS_BATCH: return "the batch it names before it is not the one this node holds";
+    case o_layer2::ReceiveError::WRONG_PREV_ROOT: return "built on a state that is not this node's";
+    case o_layer2::ReceiveError::BATCH_REFUSED: return "re-run here, the batch is refused (an operation is not signed by its account)";
+    case o_layer2::ReceiveError::ROOT_MISMATCH: return "re-run here, the batch gives another root than the one announced";
+    default: return "";
+    }
+}
 
 Hash256 ParseHash(const UniValue& v, const std::string& name)
 {
@@ -116,7 +160,18 @@ RPCHelpMan l2getstate()
                 {RPCResult::Type::STR_HEX, "instance", "Id of this instance (part of what every operation signs)"},
                 {RPCResult::Type::NUM, "batch_count", "Number of batches applied"},
                 {RPCResult::Type::STR_HEX, "root", "Root of the state after the last batch"},
-                {RPCResult::Type::NUM, "queued", "Operations waiting for the next batch"},
+                {RPCResult::Type::NUM, "queued", "Operations waiting for the next batch (on a follower: waiting to be carried to the batch maker)"},
+                {RPCResult::Type::STR, "role", "\"maker\" (this node makes the batches) or \"follower\" (it re-runs the batches handed to it)"},
+                {RPCResult::Type::STR, "maker", "On a follower: its note of who the batch maker is (option -olayer2maker, free text); empty otherwise"},
+                {RPCResult::Type::STR, "last_batch_hash", "SHA256 of the bytes of the last batch applied (empty when none)"},
+                {RPCResult::Type::BOOL, "in_step", "False from the moment a follower refuses a batch until the next batch applies. Always true on the maker"},
+                {RPCResult::Type::NUM, "refusals", "Batches this follower refused since it started (not stored)"},
+                {RPCResult::Type::OBJ, "last_refusal", "The last batch refused (reason empty when none)",
+                {
+                    {RPCResult::Type::STR, "reason", "malformed, wrong_instance, inconsistent, conflict, gap, wrong_previous_batch, wrong_prev_root, batch_refused or root_mismatch"},
+                    {RPCResult::Type::NUM, "batch", "The number it carried"},
+                    {RPCResult::Type::STR, "batch_hash", "SHA256 of its batch bytes (empty when unreadable)"},
+                }},
                 {RPCResult::Type::ARR, "rates", "The rate table the next batch will carry (set by l2setrates)",
                 {
                     {RPCResult::Type::OBJ, "", "",
@@ -137,6 +192,18 @@ RPCHelpMan l2getstate()
             o.pushKV("batch_count", l2.BatchCount());
             o.pushKV("root", Hex(l2.Root()));
             o.pushKV("queued", static_cast<uint64_t>(l2.Queued()));
+            const o_layer2::ReplicationView rep = l2.Replication();
+            const bool follower = rep.role == o_layer2::Role::FOLLOWER;
+            o.pushKV("role", follower ? "follower" : "maker");
+            o.pushKV("maker", follower ? g_o_layer2_maker_note : "");
+            o.pushKV("last_batch_hash", rep.last_batch == 0 ? "" : Hex(rep.last_batch_hash));
+            o.pushKV("in_step", rep.in_step);
+            o.pushKV("refusals", rep.refusals);
+            UniValue refusal(UniValue::VOBJ);
+            refusal.pushKV("reason", ReceiveName(rep.last_reason));
+            refusal.pushKV("batch", rep.last_refused_number);
+            refusal.pushKV("batch_hash", rep.last_refused_hash == Hash256{} ? "" : Hex(rep.last_refused_hash));
+            o.pushKV("last_refusal", std::move(refusal));
             UniValue rates(UniValue::VARR);
             for (const o_layer2::Rate& r : l2.Rates()) {
                 UniValue e(UniValue::VOBJ);
@@ -206,7 +273,9 @@ RPCHelpMan l2submit()
         "Hand a SIGNED operation to the node, for its next batch. The node never signs: the bytes are the operation as\n"
         "its account signed it (162 bytes, then algorithm byte, key and signature). An operation that is malformed,\n"
         "not signed by the account it names for this instance, or already known is refused here and never enters a batch.\n"
-        "Whether it then applies (nonce, funds, rate) is told by l2getoperation once a batch is made.\n" + PROTOTYPE_NOTE,
+        "Whether it then applies (nonce, funds, rate) is told by l2getoperation once a batch is made.\n"
+        "On a follower the operation is checked the same way and held: it reaches a batch only once something carries it\n"
+        "to the batch maker (l2getpending here, l2submit there). The follower does not send it itself.\n" + PROTOTYPE_NOTE,
         {
             {"operation", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The signed operation, hex"},
         },
@@ -295,6 +364,7 @@ RPCHelpMan l2makebatch()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             o_layer2::Service& l2 = EnsureLayer2();
+            EnsureMaker(l2);
             const o_layer2::MadeBatch made = l2.MakeBatch();
             if (!made.made && !made.error.empty()) throw JSONRPCError(RPC_MISC_ERROR, made.error);
             UniValue o(UniValue::VOBJ);
@@ -335,6 +405,7 @@ RPCHelpMan l2setrates()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             o_layer2::Service& l2 = EnsureLayer2();
+            EnsureMaker(l2);
             std::vector<o_layer2::Rate> rates;
             const UniValue& arr = request.params[0].get_array();
             for (size_t i = 0; i < arr.size(); ++i) {
@@ -404,14 +475,123 @@ RPCHelpMan l2getpaymentrequest()
     };
 }
 
+RPCHelpMan l2getbatch()
+{
+    return RPCHelpMan{
+        "l2getbatch",
+        "The announcement of a batch this node holds (the maker made it, or a follower re-ran and applied it): the batch\n"
+        "bytes with its number, the hash of the batch before it, the root before and the root after. What a follower\n"
+        "takes through l2receivebatch. The announcement is not signed by the batch maker.\n" + PROTOTYPE_NOTE,
+        {
+            {"number", RPCArg::Type::NUM, RPCArg::Optional::NO, "Number of the batch, 1 for the first"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::NUM, "batch", "The number asked for"},
+                {RPCResult::Type::STR_HEX, "announcement", "The announcement, hex"},
+            }
+        },
+        RPCExamples{HelpExampleCli("l2getbatch", "1") + HelpExampleRpc("l2getbatch", "1")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            o_layer2::Service& l2 = EnsureLayer2();
+            const uint64_t number = request.params[0].getInt<uint64_t>();
+            std::vector<uint8_t> bytes;
+            if (!l2.GetAnnouncement(number, bytes)) throw JSONRPCError(RPC_INVALID_PARAMETER, "This node holds no batch " + std::to_string(number) + " (it holds " + std::to_string(l2.BatchCount()) + ")");
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("batch", number);
+            o.pushKV("announcement", HexStr(bytes));
+            return o;
+        },
+    };
+}
+
+RPCHelpMan l2receivebatch()
+{
+    return RPCHelpMan{
+        "l2receivebatch",
+        "On a follower: take the announcement of the next batch (l2getbatch of the batch maker, or of a follower that holds\n"
+        "it). The node re-runs every operation of the batch, checks every signature again, and applies the batch only when\n"
+        "its own root is the root announced. A batch that is altered, skipped, built on another state, or a second batch\n"
+        "under a number already held is refused: the node stays on its last good state and l2getstate shows the reason.\n"
+        "Whoever may call this command decides what the node follows: the announcement itself names no maker.\n" + PROTOTYPE_NOTE,
+        {
+            {"announcement", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The announcement, hex"},
+        },
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::STR, "result", "\"applied\", or \"already_held\" (the very batch this node holds under that number)"},
+                {RPCResult::Type::NUM, "batch", "Number of the batch"},
+                {RPCResult::Type::NUM, "operations", "Operations in the batch (0 when already held)"},
+                {RPCResult::Type::NUM, "applied", "Operations of the batch whose status is ok (0 when already held)"},
+                {RPCResult::Type::STR_HEX, "root", "Root of this node's state now"},
+            }
+        },
+        RPCExamples{HelpExampleCli("l2receivebatch", "\"<hex>\"") + HelpExampleRpc("l2receivebatch", "\"<hex>\"")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            o_layer2::Service& l2 = EnsureLayer2();
+            const std::vector<unsigned char> bytes = ParseHexV(request.params[0], "announcement");
+            const o_layer2::ReceiveResult r = l2.ReceiveBatch(bytes);
+            switch (r.error) {
+            case o_layer2::ReceiveError::NONE:
+            case o_layer2::ReceiveError::ALREADY_HELD: break;
+            case o_layer2::ReceiveError::NOT_FOLLOWER: throw JSONRPCError(RPC_MISC_ERROR, "This node is the batch maker: it takes no batch from anyone");
+            case o_layer2::ReceiveError::LOG_FAILED: throw JSONRPCError(RPC_MISC_ERROR, "The batch is good but could not be stored: not applied");
+            default:
+                throw JSONRPCError(RPC_VERIFY_REJECTED, std::string("Batch refused (") + ReceiveName(r.error) + "): " + ReceiveText(r.error) + ". This node stays on batch " + std::to_string(l2.BatchCount()));
+            }
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("result", r.error == o_layer2::ReceiveError::NONE ? "applied" : "already_held");
+            o.pushKV("batch", r.number);
+            o.pushKV("operations", static_cast<uint64_t>(r.operations));
+            o.pushKV("applied", static_cast<uint64_t>(r.applied));
+            o.pushKV("root", Hex(r.root));
+            return o;
+        },
+    };
+}
+
+RPCHelpMan l2getpending()
+{
+    return RPCHelpMan{
+        "l2getpending",
+        "The signed operations waiting on this node, in arrival order, as they were submitted. On a follower these are the\n"
+        "operations to carry to the batch maker (l2submit there); they leave the list when a batch that holds them arrives.\n" + PROTOTYPE_NOTE,
+        {},
+        RPCResult{
+            RPCResult::Type::OBJ, "", "",
+            {
+                {RPCResult::Type::ARR, "operations", "The signed operations, hex",
+                {
+                    {RPCResult::Type::STR_HEX, "", "One operation"},
+                }},
+            }
+        },
+        RPCExamples{HelpExampleCli("l2getpending", "") + HelpExampleRpc("l2getpending", "")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+        {
+            o_layer2::Service& l2 = EnsureLayer2();
+            UniValue ops(UniValue::VARR);
+            for (const std::vector<uint8_t>& op : l2.PendingOps()) ops.push_back(HexStr(op));
+            UniValue o(UniValue::VOBJ);
+            o.pushKV("operations", std::move(ops));
+            return o;
+        },
+    };
+}
+
 } // namespace
 
-bool StartOLayer2Prototype(const uint256& genesis_hash, const std::string& log_path, std::string& error)
+bool StartOLayer2Prototype(const uint256& genesis_hash, const std::string& log_path, bool follower, const std::string& maker_note, std::string& error)
 {
     static const unsigned char MAGIC[4] = {'O', 'L', '2', 'I'};
     Hash256 instance;
     CSHA256().Write(MAGIC, 4).Write(genesis_hash.begin(), genesis_hash.size()).Finalize(instance.data());
-    auto service = std::make_unique<o_layer2::Service>(instance, log_path);
+    auto service = std::make_unique<o_layer2::Service>(instance, log_path, follower ? o_layer2::Role::FOLLOWER : o_layer2::Role::MAKER);
+    g_o_layer2_maker_note = maker_note;
     if (!service->Load(error)) return false;
     g_o_layer2 = std::move(service);
     return true;
@@ -430,6 +610,9 @@ void RegisterOLayer2RPCCommands(CRPCTable& t)
         {"olayer2", &l2setrates},
         {"olayer2", &l2createpaymentrequest},
         {"olayer2", &l2getpaymentrequest},
+        {"olayer2", &l2getbatch},
+        {"olayer2", &l2receivebatch},
+        {"olayer2", &l2getpending},
     };
     for (const auto& c : commands) {
         t.appendCommand(c.name, &c);
