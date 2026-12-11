@@ -559,6 +559,11 @@ public:
     /** Calculate average exchange rate with confidence information */
     std::optional<AverageWithConfidence> GetAverageExchangeRateWithConfidence(
         const std::string& from_currency, const std::string& to_currency, int days) const;
+
+    /** The same two averages over the days that end at the given time instead of the node's clock (issue #5) */
+    std::optional<AverageWithConfidence> GetAverageWaterPriceWithConfidenceAt(const std::string& currency, int days, int64_t end_time) const;
+    std::optional<AverageWithConfidence> GetAverageExchangeRateWithConfidenceAt(
+        const std::string& from_currency, const std::string& to_currency, int days, int64_t end_time) const;
     
     /** Calculate average water price for a currency (legacy - returns nullopt if not statistically significant) */
     std::optional<double> GetAverageWaterPrice(const std::string& currency, int days) const;
@@ -621,8 +626,10 @@ public:
     /** Calculate and store daily averages for all currencies */
     void CalculateDailyAverages(int height);
     
-    /** Recalculate currency stability status based on current averages */
-    void RecalculateCurrencyStability(int height);
+    /** Recalculate the stability status of every currency from the measurements
+     *  of the 7 days that end at block_time. Called when a block joins the
+     *  chain (OConsensus::ApplyOBlockState) and from nowhere else (issue #5). */
+    void RecalculateCurrencyStabilityAt(int height, int64_t block_time);
     
     /** Get daily average water price for a specific date */
     std::optional<double> GetDailyAverageWaterPrice(const std::string& currency, const std::string& date) const;

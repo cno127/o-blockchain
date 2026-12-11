@@ -8,7 +8,9 @@
 #include <consensus/brightid_integration.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_tx_validation.h>
+#include <consensus/stabilization_mining.h>
 #include <logging.h>
+#include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
 #include <primitives/block.h>
 #include <serialize.h>
@@ -29,6 +31,7 @@ enum : uint8_t {
     UNDO_WATER_PRICE = 2,
     UNDO_EXCHANGE_RATE = 3,
     UNDO_INVITE = 4,
+    UNDO_CURRENCY_STATUS = 5, //!< issue #5; the currency code is kept in user_key
 };
 
 struct OUndoEntry {
@@ -132,6 +135,11 @@ bool UndoEntry(const OUndoEntry& entry)
             entry,
             [&](const OMeasurement::MeasurementInvite& invite) { return OMeasurement::g_measurement_db->WriteInvite(entry.id, invite); },
             [&] { return OMeasurement::g_measurement_db->EraseInvite(entry.id); });
+    case UNDO_CURRENCY_STATUS:
+        return Restore<CurrencyStabilityInfo>(
+            entry,
+            [&](const CurrencyStabilityInfo& info) { return g_stabilization_mining.RestoreStabilityStatus(entry.user_key, info); },
+            [&] { return g_stabilization_mining.RestoreStabilityStatus(entry.user_key, std::nullopt); });
     default:
         LogPrintf("O Block Undo: unknown journal entry kind %d\n", static_cast<int>(entry.kind));
         return false;
@@ -218,11 +226,30 @@ void OJournalInvite(const uint256& invite_id)
     Append(std::move(entry));
 }
 
+void OJournalCurrencyStatus(const std::string& currency)
+{
+    LOCK(g_journal_mutex);
+    if (!g_journal_open || !g_brightid_db || Known(UNDO_CURRENCY_STATUS, currency, uint256{})) return;
+    OUndoEntry entry;
+    entry.kind = UNDO_CURRENCY_STATUS;
+    entry.user_key = currency;
+    if (const auto info{g_stabilization_mining.GetStabilityStatus(currency)}) {
+        entry.had_previous = true;
+        entry.previous = ToBytes(*info);
+    }
+    Append(std::move(entry));
+}
+
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
 {
     if (!pindex) return false;
     OJournalBegin(pindex->GetBlockHash());
     const bool processed{ProcessOTransactions(block, pindex)};
+    // Issue #5: the stability state changes here and nowhere else. It is
+    // recomputed from the measurements stored once this block's own are in,
+    // over the window that ends at the block's time, so that every node, and
+    // the same node replaying the block later, computes it from the same data.
+    OMeasurement::g_measurement_system.RecalculateCurrencyStabilityAt(pindex->nHeight, pindex->GetBlockTime());
     OJournalEnd();
     return processed;
 }

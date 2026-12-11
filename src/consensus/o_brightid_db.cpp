@@ -166,6 +166,44 @@ bool CIdentityUserDB::EraseBlockJournal(const uint256& block_hash)
     return m_db->WriteBatch(batch, true);
 }
 
+bool CIdentityUserDB::WriteCurrencyStatus(const std::string& currency, const std::vector<unsigned char>& status)
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    batch.Write(std::make_pair(DB_O_CURRENCY_STATUS, currency), status);
+    return m_db->WriteBatch(batch, true);
+}
+
+std::optional<std::vector<unsigned char>> CIdentityUserDB::ReadCurrencyStatus(const std::string& currency) const
+{
+    LOCK(m_db_mutex);
+    std::vector<unsigned char> status;
+    if (!m_db->Read(std::make_pair(DB_O_CURRENCY_STATUS, currency), status)) return std::nullopt;
+    return status;
+}
+
+bool CIdentityUserDB::EraseCurrencyStatus(const std::string& currency)
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    batch.Erase(std::make_pair(DB_O_CURRENCY_STATUS, currency));
+    return m_db->WriteBatch(batch, true);
+}
+
+std::vector<std::pair<std::string, std::vector<unsigned char>>> CIdentityUserDB::ListCurrencyStatus() const
+{
+    LOCK(m_db_mutex);
+    std::vector<std::pair<std::string, std::vector<unsigned char>>> out;
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(std::make_pair(DB_O_CURRENCY_STATUS, std::string{})); iterator->Valid(); iterator->Next()) {
+        std::pair<uint8_t, std::string> key;
+        if (!iterator->GetKey(key) || key.first != DB_O_CURRENCY_STATUS) break;
+        std::vector<unsigned char> status;
+        if (iterator->GetValue(status)) out.emplace_back(key.second, std::move(status));
+    }
+    return out;
+}
+
 uint256 CIdentityUserDB::GetStateHash() const
 {
     LOCK(m_db_mutex);

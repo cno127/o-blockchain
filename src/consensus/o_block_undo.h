@@ -26,7 +26,11 @@ class CBlockIndex;
 namespace OConsensus {
 
 /** Process the O transactions of a block that has just been connected to the
- *  active chain, keeping the journal of what they write. */
+ *  active chain, keeping the journal of what they write. Then (issue #5)
+ *  recompute the stability state of every currency from the measurements
+ *  stored at this block, over the 7 days that end at THIS BLOCK'S TIME (not at
+ *  the node's clock), under the same journal: removing the block puts the
+ *  earlier state back. */
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex);
 
 /** Put back the records the block wrote, from its journal. A block without a
@@ -46,6 +50,8 @@ void OJournalUser(const std::string& user_key);
 void OJournalWaterPrice(const uint256& measurement_id);
 void OJournalExchangeRate(const uint256& measurement_id);
 void OJournalInvite(const uint256& invite_id);
+/** Issue #5: the stability state of a currency (earlier value, or that there was none). */
+void OJournalCurrencyStatus(const std::string& currency);
 
 } // namespace OConsensus
 

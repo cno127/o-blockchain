@@ -282,7 +282,12 @@ void MeasurementSystem::UpdateURLReliability(const uint256& url_id, bool success
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWithConfidence(
     const std::string& currency, int days) const
 {
-    int64_t current_time = GetTime();
+    return GetAverageWaterPriceWithConfidenceAt(currency, days, GetTime());
+}
+
+std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWithConfidenceAt(
+    const std::string& currency, int days, int64_t current_time) const
+{
     int64_t start_time = current_time - (days * 24 * 3600);
     
     std::vector<WaterPriceMeasurement> measurements = 
@@ -312,7 +317,12 @@ std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWith
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageExchangeRateWithConfidence(
     const std::string& from_currency, const std::string& to_currency, int days) const
 {
-    int64_t current_time = GetTime();
+    return GetAverageExchangeRateWithConfidenceAt(from_currency, to_currency, days, GetTime());
+}
+
+std::optional<AverageWithConfidence> MeasurementSystem::GetAverageExchangeRateWithConfidenceAt(
+    const std::string& from_currency, const std::string& to_currency, int days, int64_t current_time) const
+{
     int64_t start_time = current_time - (days * 24 * 3600);
     
     std::vector<ExchangeRateMeasurement> measurements = 
@@ -649,8 +659,8 @@ void MeasurementSystem::CalculateDailyAverages(int height) {
         CalculateDailyAverageForCurrency(currency, today, height);
     }
     
-    // Recalculate currency stability status after updating averages
-    RecalculateCurrencyStability(height);
+    // Issue #5: the stability status is no longer recalculated here. It changes
+    // only when a block joins the chain (OConsensus::ApplyOBlockState).
 }
 
 void MeasurementSystem::CalculateDailyAverageForCurrency(const std::string& currency, 
@@ -714,8 +724,7 @@ void MeasurementSystem::CalculateDailyAverageForCurrency(const std::string& curr
     StoreDailyAverage(daily_avg);
 }
 
-void MeasurementSystem::RecalculateCurrencyStability(int height) {
-    LogPrintf("O Measurement: Recalculating currency stability status...\n");
+void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block_time) {
     
     // Get all supported fiat currencies
     std::vector<std::string> currencies = GetSupportedFiatCurrencies();
@@ -725,7 +734,7 @@ void MeasurementSystem::RecalculateCurrencyStability(int height) {
     // Check stability for each currency
     for (const auto& currency : currencies) {
         // Get current water price average
-        auto water_price_avg = GetAverageWaterPriceWithConfidence(currency, 7);
+        auto water_price_avg = GetAverageWaterPriceWithConfidenceAt(currency, 7, block_time);
         if (!water_price_avg.has_value() || !water_price_avg->is_statistically_significant) {
             continue; // Skip if no significant data
         }
@@ -737,7 +746,7 @@ void MeasurementSystem::RecalculateCurrencyStability(int height) {
         std::string o_currency = "O" + currency;
         if (IsOCurrency(o_currency)) {
             std::string fiat_currency = GetCorrespondingFiatCurrency(o_currency);
-            auto exchange_rate_avg = GetAverageExchangeRateWithConfidence(o_currency, fiat_currency, 7);
+            auto exchange_rate_avg = GetAverageExchangeRateWithConfidenceAt(o_currency, fiat_currency, 7, block_time);
             
             if (exchange_rate_avg.has_value() && exchange_rate_avg->is_statistically_significant) {
                 double observed_exchange_rate = exchange_rate_avg->value;
@@ -760,7 +769,7 @@ void MeasurementSystem::RecalculateCurrencyStability(int height) {
         
         // For O_ONLY currencies, check if water price in O coin is stable around 1.0
         if (g_currency_lifecycle_manager.IsOOnlyCurrency(currency)) {
-            auto o_water_price_avg = GetAverageWaterPriceWithConfidence(currency, 7);
+            auto o_water_price_avg = GetAverageWaterPriceWithConfidenceAt(currency, 7, block_time);
             if (o_water_price_avg.has_value() && o_water_price_avg->is_statistically_significant) {
                 double observed_o_water_price = o_water_price_avg->value;
                 double expected_o_water_price = 1.0; // Target: 1 O coin = 1 liter of water

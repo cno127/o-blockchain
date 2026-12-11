@@ -11,6 +11,7 @@
 #include <pubkey.h>
 #include <uint256.h>
 #include <serialize.h>
+#include <util/serfloat.h>
 
 #include <map>
 #include <string>
@@ -46,11 +47,21 @@ struct CurrencyStabilityInfo {
           last_check_height(0), measurement_count(0) {}
     
     SERIALIZE_METHODS(CurrencyStabilityInfo, obj) {
+        // The four values are floating point (issue #6). Each is stored as its
+        // 64 bits, so what is read back is exactly what was written.
+        uint64_t expected{0}, observed{0}, rate{0}, ratio{0};
         uint8_t status_val = static_cast<uint8_t>(obj.status);
-        READWRITE(obj.currency_code, obj.expected_water_price, obj.observed_water_price,
-                  obj.observed_exchange_rate, obj.stability_ratio, status_val,
+        SER_WRITE(obj, expected = EncodeDouble(obj.expected_water_price));
+        SER_WRITE(obj, observed = EncodeDouble(obj.observed_water_price));
+        SER_WRITE(obj, rate = EncodeDouble(obj.observed_exchange_rate));
+        SER_WRITE(obj, ratio = EncodeDouble(obj.stability_ratio));
+        READWRITE(obj.currency_code, expected, observed, rate, ratio, status_val,
                   obj.unstable_since_height, obj.last_check_height, obj.measurement_count);
-        if (ser_action.ForRead()) obj.status = static_cast<StabilityStatus>(status_val);
+        SER_READ(obj, obj.expected_water_price = DecodeDouble(expected));
+        SER_READ(obj, obj.observed_water_price = DecodeDouble(observed));
+        SER_READ(obj, obj.observed_exchange_rate = DecodeDouble(rate));
+        SER_READ(obj, obj.stability_ratio = DecodeDouble(ratio));
+        SER_READ(obj, obj.status = static_cast<StabilityStatus>(status_val));
     }
     
     bool IsStable() const { return status == StabilityStatus::STABLE; }
@@ -109,6 +120,22 @@ public:
     
     /** Get stability status for a currency */
     std::optional<CurrencyStabilityInfo> GetStabilityStatus(const std::string& currency) const;
+
+    // ===== Stored state (issue #5) =====
+    // Every write of a currency's state (UpdateStabilityStatus,
+    // MarkCurrencyInactive) is noted in the journal of the block being
+    // connected (consensus/o_block_undo.h) and stored in the identity database.
+
+    /** Read the stored state into memory, replacing what is there. Called at
+     *  start. Returns the number of currencies read, -1 without a database. */
+    int LoadFromDisk();
+
+    /** Put one currency's state back to an earlier value, or remove it
+     *  (nullopt), in memory and in the database. Used when a block is removed. */
+    bool RestoreStabilityStatus(const std::string& currency, const std::optional<CurrencyStabilityInfo>& earlier);
+
+    /** Forget the state held in memory; the stored state is untouched (tests: a restart). */
+    void ClearMemoryForTest() { m_currency_status.clear(); }
     
     /** Get all unstable currencies */
     std::vector<std::string> GetUnstableCurrencies() const;
@@ -209,6 +236,8 @@ private:
     } m_stats;
     
     // Helper functions
+    /** Store the currency's state as it is in memory (issue #5). */
+    bool StoreStabilityStatus(const std::string& currency) const;
     double CalculateStabilityRatio(double expected, double observed) const;
     bool MeetsInstabilityThreshold(const CurrencyStabilityInfo& info, int height) const;
     std::vector<CPubKey> RandomSample(const std::vector<CPubKey>& users, int count) const;
