@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <measurement/o_measurement_db.h>
+#include <consensus/o_db_state_hash.h>
 #include <common/args.h>
 #include <logging.h>
 #include <util/fs.h>
@@ -70,6 +71,12 @@ bool CMeasurementDB::HasWaterPrice(const uint256& measurement_id) const
 {
     LOCK(m_db_mutex);
     return m_db->Exists(std::make_pair(DB_WATER_PRICE, measurement_id));
+}
+
+uint256 CMeasurementDB::GetStateHash() const
+{
+    LOCK(m_db_mutex);
+    return OConsensus::ODbStateHash(*m_db);
 }
 
 bool CMeasurementDB::EraseWaterPrice(const uint256& measurement_id)

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/o_brightid_db.h>
+#include <consensus/o_db_state_hash.h>
 #include <common/args.h>
 #include <logging.h>
 #include <util/fs.h>
@@ -140,6 +141,36 @@ bool CIdentityUserDB::UpdateTrustScore(const std::string& provider_address, doub
 }
 
 // ===== Address Mapping Operations =====
+
+bool CIdentityUserDB::WriteBlockJournal(const uint256& block_hash, const std::vector<unsigned char>& journal)
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    batch.Write(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash), journal);
+    return m_db->WriteBatch(batch, true);
+}
+
+std::optional<std::vector<unsigned char>> CIdentityUserDB::ReadBlockJournal(const uint256& block_hash) const
+{
+    LOCK(m_db_mutex);
+    std::vector<unsigned char> journal;
+    if (!m_db->Read(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash), journal)) return std::nullopt;
+    return journal;
+}
+
+bool CIdentityUserDB::EraseBlockJournal(const uint256& block_hash)
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    batch.Erase(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash));
+    return m_db->WriteBatch(batch, true);
+}
+
+uint256 CIdentityUserDB::GetStateHash() const
+{
+    LOCK(m_db_mutex);
+    return ODbStateHash(*m_db);
+}
 
 bool CIdentityUserDB::LinkAddresses(const std::string& provider_address, const std::string& o_address)
 {
