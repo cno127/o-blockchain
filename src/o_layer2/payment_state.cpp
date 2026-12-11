@@ -5,6 +5,7 @@
 #include <o_layer2/payment_state.h>
 
 #include <crypto/sha256.h>
+#include <o_layer2/op_auth.h>
 
 #include <cstddef>
 #include <limits>
@@ -16,14 +17,20 @@ namespace {
 
 constexpr uint8_t BATCH_MAGIC[4] = {'O', 'L', '2', 'B'};
 constexpr uint8_t STATE_MAGIC[4] = {'O', 'L', '2', 'S'};
-constexpr uint8_t FORMAT_VERSION = 1;
-constexpr size_t OP_SIZE = 1 + 32 + 32 + 32 + 4 + 8 + 4 + 8 + 8 + 1; // 130
+constexpr uint8_t OP_MAGIC[4] = {'O', 'L', '2', 'O'};
+constexpr uint8_t FORMAT_VERSION = 2; // 2 = operations carry a key and a signature
+constexpr size_t OP_BODY_SIZE = 1 + 32 + 32 + 32 + 4 + 8 + 4 + 8 + 8 + 1; // 130, the signed bytes
+constexpr size_t OP_AUTH_MIN_SIZE = 1 + 2 + 2;                             // algorithm, key length, signature length
 constexpr size_t RATE_SIZE = 4 + 4 + 4;
 constexpr size_t BATCH_HEADER_SIZE = 4 + 1 + 8 + 32 + 4; // magic, version, number, prev_root, rate count
 constexpr Amount MAX_AMOUNT = std::numeric_limits<Amount>::max();
 
 // Little-endian, fixed width: the byte form never depends on the machine.
 void Put8(std::vector<uint8_t>& v, uint8_t x) { v.push_back(x); }
+void Put16(std::vector<uint8_t>& v, uint16_t x)
+{
+    for (int i = 0; i < 2; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i)));
+}
 void Put32(std::vector<uint8_t>& v, uint32_t x)
 {
     for (int i = 0; i < 4; ++i) v.push_back(static_cast<uint8_t>(x >> (8 * i)));
@@ -40,6 +47,18 @@ public:
     explicit Reader(const std::vector<uint8_t>& v) : m_v(v) {}
     size_t Left() const { return m_v.size() - m_pos; }
     uint8_t Get8() { return m_v[m_pos++]; }
+    uint16_t Get16()
+    {
+        uint16_t x = 0;
+        for (int i = 0; i < 2; ++i) x = static_cast<uint16_t>(x | static_cast<uint16_t>(m_v[m_pos++]) << (8 * i));
+        return x;
+    }
+    std::vector<uint8_t> GetVector(size_t n)
+    {
+        std::vector<uint8_t> out(m_v.begin() + static_cast<std::ptrdiff_t>(m_pos), m_v.begin() + static_cast<std::ptrdiff_t>(m_pos + n));
+        m_pos += n;
+        return out;
+    }
     uint32_t Get32()
     {
         uint32_t x = 0;
@@ -80,7 +99,6 @@ bool IsCanonical(const Op& op)
     const bool no_recv = op.recv_currency == 0 && op.recv_amount == 0;
     switch (op.type) {
     case OpType::DEPOSIT:
-        return no_to && no_converter && no_recv && op.nonce == 0 && op.flag == 0;
     case OpType::WITHDRAW:
         return no_to && no_converter && no_recv && op.flag == 0;
     case OpType::PAY:
@@ -100,12 +118,60 @@ Hash256 Sha256(const std::vector<uint8_t>& bytes)
     return out;
 }
 
+void PutOpBody(std::vector<uint8_t>& v, const Op& op)
+{
+    Put8(v, static_cast<uint8_t>(op.type));
+    PutBytes(v, op.from);
+    PutBytes(v, op.to);
+    PutBytes(v, op.converter);
+    Put32(v, op.currency);
+    Put64(v, static_cast<uint64_t>(op.amount));
+    Put32(v, op.recv_currency);
+    Put64(v, static_cast<uint64_t>(op.recv_amount));
+    Put64(v, op.nonce);
+    Put8(v, op.flag);
+}
+
 } // namespace
+
+AccountId AccountOfKey(uint8_t alg, const std::vector<uint8_t>& key)
+{
+    std::vector<uint8_t> v;
+    Put8(v, alg);
+    // the length as the Layer 1 serialization writes it (compact size)
+    if (key.size() < 253) {
+        Put8(v, static_cast<uint8_t>(key.size()));
+    } else {
+        Put8(v, 253);
+        Put16(v, static_cast<uint16_t>(key.size()));
+    }
+    v.insert(v.end(), key.begin(), key.end());
+    return Sha256(v);
+}
+
+std::vector<uint8_t> SerializeOpBody(const Op& op)
+{
+    std::vector<uint8_t> v;
+    v.reserve(OP_BODY_SIZE);
+    PutOpBody(v, op);
+    return v;
+}
+
+Hash256 OpSigningHash(const Hash256& instance_id, const Op& op)
+{
+    std::vector<uint8_t> v;
+    v.reserve(4 + 1 + 32 + OP_BODY_SIZE);
+    v.insert(v.end(), OP_MAGIC, OP_MAGIC + 4);
+    Put8(v, FORMAT_VERSION);
+    PutBytes(v, instance_id);
+    PutOpBody(v, op);
+    return Sha256(v);
+}
 
 std::vector<uint8_t> SerializeBatch(const Batch& batch)
 {
     std::vector<uint8_t> v;
-    v.reserve(BATCH_HEADER_SIZE + batch.rates.size() * RATE_SIZE + 4 + batch.ops.size() * OP_SIZE);
+    v.reserve(BATCH_HEADER_SIZE + batch.rates.size() * RATE_SIZE + 4 + batch.ops.size() * (OP_BODY_SIZE + OP_AUTH_MIN_SIZE + 33 + 72));
     v.insert(v.end(), BATCH_MAGIC, BATCH_MAGIC + 4);
     Put8(v, FORMAT_VERSION);
     Put64(v, batch.number);
@@ -118,16 +184,12 @@ std::vector<uint8_t> SerializeBatch(const Batch& batch)
     }
     Put32(v, static_cast<uint32_t>(batch.ops.size()));
     for (const Op& op : batch.ops) {
-        Put8(v, static_cast<uint8_t>(op.type));
-        PutBytes(v, op.from);
-        PutBytes(v, op.to);
-        PutBytes(v, op.converter);
-        Put32(v, op.currency);
-        Put64(v, static_cast<uint64_t>(op.amount));
-        Put32(v, op.recv_currency);
-        Put64(v, static_cast<uint64_t>(op.recv_amount));
-        Put64(v, op.nonce);
-        Put8(v, op.flag);
+        PutOpBody(v, op);
+        Put8(v, op.auth.alg);
+        Put16(v, static_cast<uint16_t>(op.auth.key.size()));
+        v.insert(v.end(), op.auth.key.begin(), op.auth.key.end());
+        Put16(v, static_cast<uint16_t>(op.auth.sig.size()));
+        v.insert(v.end(), op.auth.sig.begin(), op.auth.sig.end());
     }
     return v;
 }
@@ -159,9 +221,10 @@ bool ParseBatch(const std::vector<uint8_t>& bytes, Batch& out)
     }
 
     const uint64_t n_ops = r.Get32();
-    if (r.Left() != n_ops * OP_SIZE) return false; // exact length: nothing missing, nothing after
+    if (r.Left() < n_ops * (OP_BODY_SIZE + OP_AUTH_MIN_SIZE)) return false;
     b.ops.reserve(n_ops);
     for (uint64_t i = 0; i < n_ops; ++i) {
+        if (r.Left() < OP_BODY_SIZE + OP_AUTH_MIN_SIZE) return false;
         Op op;
         op.type = static_cast<OpType>(r.Get8());
         op.from = r.GetBytes();
@@ -174,8 +237,17 @@ bool ParseBatch(const std::vector<uint8_t>& bytes, Batch& out)
         op.nonce = r.Get64();
         op.flag = r.Get8();
         if (!IsCanonical(op)) return false;
-        b.ops.push_back(op);
+        op.auth.alg = r.Get8();
+        const size_t key_size = r.Get16();
+        if (r.Left() < key_size + 2) return false;
+        op.auth.key = r.GetVector(key_size);
+        const size_t sig_size = r.Get16();
+        if (r.Left() < sig_size) return false;
+        op.auth.sig = r.GetVector(sig_size);
+        if (!IsAuthWellFormed(op.auth)) return false; // known algorithm, one byte form of the key and of the signature
+        b.ops.push_back(std::move(op));
     }
+    if (r.Left() != 0) return false; // exact length: nothing after the last operation
 
     out = std::move(b);
     return true;
@@ -290,17 +362,18 @@ OpStatus PaymentState::ApplyOp(const Op& op, const std::map<CurrencyId, Rate>& r
 {
     const Account* from = Find(op.from);
 
-    if (op.type == OpType::DEPOSIT) {
-        if (op.amount <= 0) return OpStatus::BAD_AMOUNT;
-        if (!CanCredit(from, op.currency, op.amount) || Supply(op.currency) > MAX_AMOUNT - op.amount) return OpStatus::AMOUNT_OVERFLOW;
-        Credit(m_accounts[op.from], op.currency, op.amount);
-        m_supply[op.currency] += op.amount;
-        return OpStatus::OK;
-    }
-
     if (op.nonce != (from == nullptr ? 0 : from->nonce)) return OpStatus::BAD_NONCE;
 
     switch (op.type) {
+    case OpType::DEPOSIT: {
+        if (op.amount <= 0) return OpStatus::BAD_AMOUNT;
+        if (!CanCredit(from, op.currency, op.amount) || Supply(op.currency) > MAX_AMOUNT - op.amount) return OpStatus::AMOUNT_OVERFLOW;
+        Account& a = m_accounts[op.from];
+        Credit(a, op.currency, op.amount);
+        ++a.nonce;
+        m_supply[op.currency] += op.amount;
+        return OpStatus::OK;
+    }
     case OpType::SET_CONVERTER: {
         Account& a = m_accounts[op.from];
         a.converter = op.flag == 1;
@@ -335,13 +408,14 @@ OpStatus PaymentState::ApplyOp(const Op& op, const std::map<CurrencyId, Rate>& r
         const auto rate_paid = rates.find(op.currency);
         const auto rate_recv = rates.find(op.recv_currency);
         if (rate_paid == rates.end() || rate_recv == rates.end()) return OpStatus::NO_RATE;
-        Amount expected = 0;
-        if (!ConvertFloor(op.amount, rate_paid->second, rate_recv->second, expected) || expected != op.recv_amount) return OpStatus::RATE_MISMATCH;
+        // The payee receives what the batch's rates give. The payer signed the least it accepts, not the rate.
+        Amount received = 0;
+        if (!ConvertFloor(op.amount, rate_paid->second, rate_recv->second, received) || received < op.recv_amount) return OpStatus::BELOW_WORST_RATE;
         const Account* converter = Find(op.converter);
         if (converter == nullptr || !converter->converter) return OpStatus::NOT_CONVERTER;
         if (Held(from, op.currency) < op.amount) return OpStatus::INSUFFICIENT_FUNDS;
-        if (Held(converter, op.recv_currency) < op.recv_amount) return OpStatus::CONVERTER_INSUFFICIENT;
-        if (!CanCredit(converter, op.currency, op.amount) || !CanCredit(Find(op.to), op.recv_currency, op.recv_amount)) return OpStatus::AMOUNT_OVERFLOW;
+        if (Held(converter, op.recv_currency) < received) return OpStatus::CONVERTER_INSUFFICIENT;
+        if (!CanCredit(converter, op.currency, op.amount) || !CanCredit(Find(op.to), op.recv_currency, received)) return OpStatus::AMOUNT_OVERFLOW;
 
         // Every test passed: the four legs, together. Nothing above changed the state.
         Account& payer = m_accounts[op.from];
@@ -349,12 +423,10 @@ OpStatus PaymentState::ApplyOp(const Op& op, const std::map<CurrencyId, Rate>& r
         ++payer.nonce;
         Account& conv = m_accounts[op.converter];
         Credit(conv, op.currency, op.amount);
-        Debit(conv, op.recv_currency, op.recv_amount);
-        Credit(m_accounts[op.to], op.recv_currency, op.recv_amount);
+        Debit(conv, op.recv_currency, received);
+        Credit(m_accounts[op.to], op.recv_currency, received);
         return OpStatus::OK;
     }
-    case OpType::DEPOSIT:
-        break; // handled above
     }
     return OpStatus::BAD_PARTIES; // not reached: ParseBatch refuses an unknown type
 }
@@ -378,6 +450,16 @@ BatchResult PaymentState::ApplyBatch(const std::vector<uint8_t>& batch_bytes)
         return result;
     }
 
+    // Every signature, before anything is applied: an operation nobody signed is not part of the history.
+    for (size_t i = 0; i < batch.ops.size(); ++i) {
+        const Op& op = batch.ops[i];
+        if (op.from != AccountOfKey(op.auth.alg, op.auth.key) || !VerifyAuth(op.auth, OpSigningHash(m_instance_id, op))) {
+            result.error = BatchError::BAD_SIGNATURE;
+            result.bad_op = static_cast<uint32_t>(i);
+            return result;
+        }
+    }
+
     std::map<CurrencyId, Rate> rates;
     for (const Rate& r : batch.rates) rates[r.currency] = r;
 
@@ -399,6 +481,7 @@ Hash256 PaymentState::Root() const
     std::vector<uint8_t> v;
     v.insert(v.end(), STATE_MAGIC, STATE_MAGIC + 4);
     Put8(v, FORMAT_VERSION);
+    PutBytes(v, m_instance_id);
     Put64(v, m_batch_count);
     PutBytes(v, m_last_batch_hash);
     Put64(v, m_supply.size());

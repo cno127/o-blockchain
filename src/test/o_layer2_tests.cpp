@@ -2,15 +2,23 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// O Layer 2 prototype, first part: the payment state (o_layer2/payment_state.h).
-// No node, no chain, no fixture: the executor is plain logic over bytes.
+// O Layer 2 prototype: the payment state (o_layer2/payment_state.h) and the signatures of its operations
+// (o_layer2/op_auth.h). No node, no chain, no fixture: the executor is plain logic over bytes. A case that signs
+// holds an ECC_Context of its own.
 
+#include <o_layer2/op_auth.h>
 #include <o_layer2/payment_state.h>
+
+#include <key.h>
+#include <pubkey.h>
+#include <uint256.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -24,12 +32,85 @@ constexpr CurrencyId USD = 1, EUR = 2, JPY = 3;
 // Value of one smallest unit in the common reference: USD 100, EUR 110, JPY 2/3.
 std::vector<Rate> TestRates() { return {{USD, 100, 1}, {EUR, 110, 1}, {JPY, 2, 3}}; }
 
-AccountId Acct(uint8_t n)
+// Test keys: fixed secrets, so every run signs the same bytes (CKey::Sign is deterministic).
+struct TestAccount {
+    CKey key;
+    std::vector<uint8_t> pub;
+    AccountId id{};
+};
+
+std::map<AccountId, uint8_t>& KnownAccounts()
 {
-    AccountId a{};
-    a[0] = n;
-    a[31] = 0xA0;
-    return a;
+    static std::map<AccountId, uint8_t> known;
+    return known;
+}
+
+const TestAccount& Who(uint8_t n)
+{
+    static std::map<uint8_t, TestAccount> all;
+    auto it = all.find(n);
+    if (it == all.end()) {
+        TestAccount a;
+        std::vector<uint8_t> secret(32, 0);
+        secret[0] = 0x4c;
+        secret[31] = n;
+        a.key.Set(secret.begin(), secret.end(), /*fCompressedIn=*/true);
+        const CPubKey pub = a.key.GetPubKey();
+        a.pub.assign(pub.begin(), pub.end());
+        a.id = AccountOfKey(KEY_ALG_SECP256K1, a.pub);
+        KnownAccounts()[a.id] = n;
+        it = all.emplace(n, std::move(a)).first;
+    }
+    return it->second;
+}
+
+AccountId Acct(uint8_t n) { return Who(n).id; }
+
+Hash256 Instance(uint8_t n)
+{
+    Hash256 h{};
+    h[0] = n;
+    h[31] = 0x1E;
+    return h;
+}
+const Hash256 INSTANCE = Instance(1);
+
+uint256 AsUint256(const Hash256& h) { return uint256{std::span<const unsigned char>{h.data(), h.size()}}; }
+
+// The operation signed by test account `signer`, for `instance`.
+void Sign(Op& op, uint8_t signer, const Hash256& instance)
+{
+    const TestAccount& a = Who(signer);
+    op.auth.alg = KEY_ALG_SECP256K1;
+    op.auth.key = a.pub;
+    op.auth.sig.clear();
+    const bool ok = a.key.Sign(AsUint256(OpSigningHash(instance, op)), op.auth.sig);
+    BOOST_REQUIRE(ok);
+}
+
+// The same signature with S replaced by N - S: still a signature of the same hash by the same key, in other bytes.
+std::vector<uint8_t> HighS(const std::vector<uint8_t>& der)
+{
+    static const uint8_t N[32] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+                                  0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B, 0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41};
+    const size_t len_r = der[3];
+    const size_t len_s = der[5 + len_r];
+    uint8_t s[32] = {0};
+    for (size_t i = 0; i < len_s; ++i) s[32 - len_s + i] = der[6 + len_r + i];
+    uint8_t high[32];
+    int borrow = 0;
+    for (int i = 31; i >= 0; --i) {
+        int d = N[i] - s[i] - borrow;
+        borrow = d < 0 ? 1 : 0;
+        high[i] = static_cast<uint8_t>(d + 256 * borrow);
+    }
+    std::vector<uint8_t> out(der.begin(), der.begin() + static_cast<std::ptrdiff_t>(4 + len_r));
+    out.push_back(0x02);
+    out.push_back((high[0] & 0x80) ? 33 : 32);
+    if (high[0] & 0x80) out.push_back(0x00);
+    out.insert(out.end(), high, high + 32);
+    out[1] = static_cast<uint8_t>(out.size() - 2);
+    return out;
 }
 
 std::string Hex(const Hash256& h)
@@ -43,21 +124,21 @@ std::string Hex(const Hash256& h)
     return s;
 }
 
-Op Deposit(const AccountId& a, CurrencyId c, Amount amount)
+Op Deposit(const AccountId& a, CurrencyId c, Amount amount, uint64_t nonce)
 {
     Op op;
     op.type = OpType::DEPOSIT;
     op.from = a;
     op.currency = c;
     op.amount = amount;
+    op.nonce = nonce;
     return op;
 }
 
 Op Withdraw(const AccountId& a, CurrencyId c, Amount amount, uint64_t nonce)
 {
-    Op op = Deposit(a, c, amount);
+    Op op = Deposit(a, c, amount, nonce);
     op.type = OpType::WITHDRAW;
-    op.nonce = nonce;
     return op;
 }
 
@@ -89,7 +170,7 @@ Op SetConverter(const AccountId& a, uint8_t flag, uint64_t nonce)
     return op;
 }
 
-// The next batch for this state.
+// The next batch for this state. An operation that comes without a signature is signed by the account it names.
 std::vector<uint8_t> NextBatch(const PaymentState& s, const std::vector<Op>& ops)
 {
     Batch b;
@@ -97,6 +178,9 @@ std::vector<uint8_t> NextBatch(const PaymentState& s, const std::vector<Op>& ops
     b.prev_root = s.Root();
     b.rates = TestRates();
     b.ops = ops;
+    for (Op& op : b.ops) {
+        if (op.auth.sig.empty()) Sign(op, KnownAccounts().at(op.from), s.InstanceId());
+    }
     return SerializeBatch(b);
 }
 
@@ -134,7 +218,7 @@ std::vector<std::vector<uint8_t>> BuildRun(PaymentState& s, uint64_t seed, int n
             ops.push_back(SetConverter(Acct(1), 1, nonce(Acct(1))));
             ops.push_back(SetConverter(Acct(2), 1, nonce(Acct(2))));
             for (uint8_t a = 1; a <= 6; ++a) {
-                for (CurrencyId c : currencies) ops.push_back(Deposit(Acct(a), c, 1000000));
+                for (CurrencyId c : currencies) ops.push_back(Deposit(Acct(a), c, 1000000, nonce(Acct(a))));
             }
         }
         for (int i = 0; i < n_ops; ++i) {
@@ -144,7 +228,7 @@ std::vector<std::vector<uint8_t>> BuildRun(PaymentState& s, uint64_t seed, int n
             const Amount amount = static_cast<Amount>(rng.Below(40) == 0 ? 0 : rng.Below(30) == 0 ? 50000000 : 1 + rng.Below(5000));
             const uint32_t kind = rng.Below(20);
             if (kind == 0) {
-                ops.push_back(Deposit(from, c, amount));
+                ops.push_back(Deposit(from, c, amount, nonce(from)));
             } else if (kind == 1) {
                 ops.push_back(Withdraw(from, c, amount, nonce(from)));
             } else if (kind == 2) {
@@ -156,10 +240,11 @@ std::vector<std::vector<uint8_t>> BuildRun(PaymentState& s, uint64_t seed, int n
                 const AccountId converter = Acct(static_cast<uint8_t>(1 + rng.Below(3)));
                 Amount recv = 0;
                 if (c != recv_c) ConvertFloor(amount, rates[c - 1], rates[recv_c - 1], recv);
-                if (rng.Below(15) == 0) ++recv; // a payee asked for one unit too many
+                if (rng.Below(15) == 0) ++recv;                      // the payer asks for one unit more than the rate gives
+                else if (rng.Below(3) == 0) recv -= recv / 50;       // the payer accepts up to 2 % less
                 ops.push_back(PayConvert(from, to, converter, c, amount, recv_c, recv, nonce(from)));
             }
-            if (ops.back().type != OpType::DEPOSIT && rng.Below(25) == 0) ops.back().nonce += 1; // a wrong nonce
+            if (rng.Below(25) == 0) ops.back().nonce += 1; // a wrong nonce
         }
 
         const std::vector<uint8_t> bytes = NextBatch(s, ops);
@@ -232,15 +317,24 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     b.number = 7;
     b.prev_root[5] = 0x44;
     b.rates = TestRates();
-    b.ops = {Deposit(Acct(1), USD, 500), Pay(Acct(1), Acct(2), USD, 120, 0), PayConvert(Acct(1), Acct(2), Acct(3), USD, 100, EUR, 90, 1),
+    const ECC_Context ecc;
+    b.ops = {Deposit(Acct(1), USD, 500, 0), Pay(Acct(1), Acct(2), USD, 120, 1), PayConvert(Acct(1), Acct(2), Acct(3), USD, 100, EUR, 90, 2),
              Withdraw(Acct(2), USD, 20, 0), SetConverter(Acct(3), 1, 0)};
+    size_t auth_bytes = 0;
+    for (Op& op : b.ops) {
+        Sign(op, KnownAccounts().at(op.from), INSTANCE);
+        BOOST_CHECK(IsAuthWellFormed(op.auth) && VerifyAuth(op.auth, OpSigningHash(INSTANCE, op)));
+        auth_bytes += 1 + 2 + 33 + 2 + op.auth.sig.size();
+    }
     const std::vector<uint8_t> bytes = SerializeBatch(b);
-    BOOST_CHECK_EQUAL(bytes.size(), 49U + 3 * 12 + 4 + 5 * 130);
+    BOOST_CHECK_EQUAL(bytes.size(), 49U + 3 * 12 + 4 + 5 * 130 + auth_bytes);
+    BOOST_CHECK_EQUAL(SerializeOpBody(b.ops[2]).size(), 130U);
 
     Batch parsed;
     BOOST_REQUIRE(ParseBatch(bytes, parsed));
     BOOST_CHECK(SerializeBatch(parsed) == bytes);
     BOOST_CHECK(parsed.number == 7 && parsed.ops.size() == 5 && parsed.ops[2].recv_amount == 90 && parsed.rates[2].den == 3);
+    BOOST_CHECK(parsed.ops[1].auth.key == Who(1).pub && parsed.ops[1].auth.sig == b.ops[1].auth.sig);
 
     auto refused = [](std::vector<uint8_t> v) {
         Batch x;
@@ -256,8 +350,10 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     v[0] = 'X';
     BOOST_CHECK(refused(v)); // not a batch
     v = bytes;
-    v[4] = 2;
-    BOOST_CHECK(refused(v)); // another version
+    v[4] = 1;
+    BOOST_CHECK(refused(v)); // the version of the first part (no signatures)
+    v[4] = 3;
+    BOOST_CHECK(refused(v)); // a version not written yet
     BOOST_CHECK(refused({}));
 
     Batch c = b;
@@ -273,7 +369,7 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     c.ops[1].flag = 1;
     BOOST_CHECK(refused(SerializeBatch(c))); // a field PAY does not use
     c = b;
-    c.ops[0].nonce = 1;
+    c.ops[0].to = Acct(2);
     BOOST_CHECK(refused(SerializeBatch(c))); // a field DEPOSIT does not use
     c = b;
     c.ops[4].flag = 2;
@@ -281,20 +377,54 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     c = b;
     c.ops[3].type = static_cast<OpType>(9);
     BOOST_CHECK(refused(SerializeBatch(c))); // unknown operation
+
+    // the key and the signature have one byte form too
+    c = b;
+    c.ops[1].auth.sig.clear();
+    BOOST_CHECK(refused(SerializeBatch(c))); // no signature
+    c = b;
+    c.ops[1].auth.alg = 2;
+    BOOST_CHECK(refused(SerializeBatch(c))); // an algorithm this version does not know
+    c = b;
+    c.ops[1].auth.key.pop_back();
+    BOOST_CHECK(refused(SerializeBatch(c)));
+    c = b;
+    c.ops[1].auth.key[0] = 0x04;
+    BOOST_CHECK(refused(SerializeBatch(c))); // not the compressed form
+    c = b;
+    c.ops[1].auth.sig.push_back(0);
+    BOOST_CHECK(refused(SerializeBatch(c))); // a byte after the signature
+    BOOST_CHECK(Who(1).key.GetPubKey().Verify(AsUint256(OpSigningHash(INSTANCE, b.ops[1])), c.ops[1].auth.sig)); // which the curve code alone accepts
+    c = b;
+    c.ops[1].auth.sig = HighS(b.ops[1].auth.sig);
+    BOOST_CHECK(c.ops[1].auth.sig != b.ops[1].auth.sig);
+    BOOST_CHECK(refused(SerializeBatch(c))); // the other S of the same signature
+    BOOST_CHECK(Who(1).key.GetPubKey().Verify(AsUint256(OpSigningHash(INSTANCE, b.ops[1])), c.ops[1].auth.sig)); // which the curve code alone accepts
+    c = b;
+    c.ops[1].auth.sig[1] += 1; // DER length byte
+    BOOST_CHECK(refused(SerializeBatch(c)));
+    c.ops[1].auth.sig.push_back(0); // and a byte after S that the length counts
+    BOOST_CHECK(refused(SerializeBatch(c)));
+
+    // the account id is the hash of the algorithm byte, the length and the key
+    BOOST_CHECK(AccountOfKey(KEY_ALG_SECP256K1, Who(1).pub) != AccountOfKey(KEY_ALG_SECP256K1, Who(2).pub));
+    BOOST_CHECK(AccountOfKey(KEY_ALG_SECP256K1, Who(1).pub) != AccountOfKey(2, Who(1).pub));
+    BOOST_CHECK_EQUAL(Hex(Acct(1)), "1dbf91600a8115d2580a3f04f7d06660db01bfd8eb86ff45408eee0d047855d7");
 }
 
 BOOST_AUTO_TEST_CASE(pay_and_nonce)
 {
-    PaymentState s;
+    const ECC_Context ecc;
+    PaymentState s(INSTANCE);
     const AccountId alice = Acct(1), bob = Acct(2);
     BatchResult r = s.ApplyBatch(NextBatch(s, {
-        Deposit(alice, USD, 1000),
-        Pay(alice, bob, USD, 300, 0),
-        Pay(alice, bob, USD, 300, 0),  // the same operation again
-        Pay(alice, bob, USD, 800, 1),  // more than she holds
-        Pay(alice, alice, USD, 10, 1), // to herself
-        Pay(alice, bob, USD, 0, 1),
-        Pay(alice, bob, EUR, 5, 1), // a currency she does not hold
+        Deposit(alice, USD, 1000, 0),
+        Pay(alice, bob, USD, 300, 1),
+        Pay(alice, bob, USD, 300, 1),  // the same operation again
+        Pay(alice, bob, USD, 800, 2),  // more than she holds
+        Pay(alice, alice, USD, 10, 2), // to herself
+        Pay(alice, bob, USD, 0, 2),
+        Pay(alice, bob, EUR, 5, 2), // a currency she does not hold
         Pay(bob, alice, USD, 100, 0),
         Withdraw(bob, USD, 150, 1),
         Withdraw(bob, USD, 150, 2), // 50 left
@@ -305,7 +435,7 @@ BOOST_AUTO_TEST_CASE(pay_and_nonce)
     BOOST_CHECK(r.statuses == expected);
     BOOST_CHECK_EQUAL(s.Balance(alice, USD), 800);
     BOOST_CHECK_EQUAL(s.Balance(bob, USD), 50);
-    BOOST_CHECK_EQUAL(s.Nonce(alice), 1U);
+    BOOST_CHECK_EQUAL(s.Nonce(alice), 2U);
     BOOST_CHECK_EQUAL(s.Nonce(bob), 2U);
     BOOST_CHECK_EQUAL(s.Supply(USD), 850);
     BOOST_CHECK(s.CheckConservation());
@@ -314,9 +444,9 @@ BOOST_AUTO_TEST_CASE(pay_and_nonce)
     // the largest amount: a balance, and the supply of a currency, never pass it
     const AccountId carol = Acct(3);
     r = s.ApplyBatch(NextBatch(s, {
-        Deposit(carol, JPY, INT64_MAX),
-        Deposit(carol, JPY, 1),
-        Deposit(alice, JPY, 1),
+        Deposit(carol, JPY, INT64_MAX, 0),
+        Deposit(carol, JPY, 1, 1),
+        Deposit(alice, JPY, 1, 2),
     }));
     const std::vector<OpStatus> expected_big = {OpStatus::OK, OpStatus::AMOUNT_OVERFLOW, OpStatus::AMOUNT_OVERFLOW};
     BOOST_CHECK(r.statuses == expected_big);
@@ -326,14 +456,15 @@ BOOST_AUTO_TEST_CASE(pay_and_nonce)
 
 BOOST_AUTO_TEST_CASE(pay_with_conversion_is_all_or_nothing)
 {
-    PaymentState s;
+    const ECC_Context ecc;
+    PaymentState s(INSTANCE);
     const AccountId payer = Acct(1), merchant = Acct(2), converter = Acct(3), other = Acct(4);
     BatchResult r = s.ApplyBatch(NextBatch(s, {
-        Deposit(payer, USD, 5000),
-        Deposit(converter, EUR, 2000),
-        Deposit(other, EUR, 2000),
-        SetConverter(converter, 1, 0),
-        PayConvert(payer, merchant, converter, USD, 1000, EUR, 909, 0),
+        Deposit(payer, USD, 5000, 0),
+        Deposit(converter, EUR, 2000, 0),
+        Deposit(other, EUR, 2000, 0),
+        SetConverter(converter, 1, 1),
+        PayConvert(payer, merchant, converter, USD, 1000, EUR, 909, 1),
     }));
     BOOST_REQUIRE(r.error == BatchError::NONE);
     BOOST_CHECK(r.statuses.back() == OpStatus::OK);
@@ -353,18 +484,19 @@ BOOST_AUTO_TEST_CASE(pay_with_conversion_is_all_or_nothing)
         OpStatus expected;
     };
     const std::vector<Case> cases = {
-        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 910, 1), OpStatus::RATE_MISMATCH},
-        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 908, 1), OpStatus::RATE_MISMATCH}, // less is refused too: one result only
-        {PayConvert(payer, merchant, converter, USD, 1000, 9, 909, 1), OpStatus::NO_RATE},
-        {PayConvert(payer, merchant, other, USD, 1000, EUR, 909, 1), OpStatus::NOT_CONVERTER}, // holds EUR, never agreed
-        {PayConvert(payer, merchant, Acct(9), USD, 1000, EUR, 909, 1), OpStatus::NOT_CONVERTER},
-        {PayConvert(payer, merchant, converter, USD, 4001, EUR, 3637, 1), OpStatus::INSUFFICIENT_FUNDS},
-        {PayConvert(payer, merchant, converter, USD, 4000, EUR, 3636, 1), OpStatus::CONVERTER_INSUFFICIENT},
-        {PayConvert(payer, converter, converter, USD, 1000, EUR, 909, 1), OpStatus::BAD_PARTIES},
-        {PayConvert(payer, merchant, converter, USD, 1000, USD, 1000, 1), OpStatus::BAD_PARTIES},
-        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 909, 0), OpStatus::BAD_NONCE},
-        {PayConvert(payer, merchant, converter, USD, 0, EUR, 909, 1), OpStatus::BAD_AMOUNT},
-        {PayConvert(payer, merchant, converter, JPY, 1, USD, 0, 1), OpStatus::BAD_AMOUNT}, // converts to less than one unit
+        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 910, 2), OpStatus::BELOW_WORST_RATE}, // the rate gives 909
+        {PayConvert(payer, merchant, converter, JPY, 1, USD, 1, 2), OpStatus::BELOW_WORST_RATE},      // converts to less than one unit
+        {PayConvert(payer, merchant, converter, USD, 1000, 9, 909, 2), OpStatus::NO_RATE},
+        {PayConvert(payer, merchant, other, USD, 1000, EUR, 909, 2), OpStatus::NOT_CONVERTER}, // holds EUR, never agreed
+        {PayConvert(payer, merchant, Acct(9), USD, 1000, EUR, 909, 2), OpStatus::NOT_CONVERTER},
+        {PayConvert(payer, merchant, converter, USD, 4001, EUR, 3637, 2), OpStatus::INSUFFICIENT_FUNDS},
+        {PayConvert(payer, merchant, converter, USD, 4000, EUR, 3636, 2), OpStatus::CONVERTER_INSUFFICIENT},
+        {PayConvert(payer, merchant, converter, USD, 4000, EUR, 1, 2), OpStatus::CONVERTER_INSUFFICIENT}, // what the rate gives is tested, not the least accepted
+        {PayConvert(payer, converter, converter, USD, 1000, EUR, 909, 2), OpStatus::BAD_PARTIES},
+        {PayConvert(payer, merchant, converter, USD, 1000, USD, 1000, 2), OpStatus::BAD_PARTIES},
+        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 909, 1), OpStatus::BAD_NONCE},
+        {PayConvert(payer, merchant, converter, USD, 0, EUR, 909, 2), OpStatus::BAD_AMOUNT},
+        {PayConvert(payer, merchant, converter, USD, 1000, EUR, 0, 2), OpStatus::BAD_AMOUNT}, // no least amount stated
     };
     for (const Case& c : cases) {
         const BatchResult rc = s.ApplyBatch(NextBatch(s, {c.op}));
@@ -373,25 +505,32 @@ BOOST_AUTO_TEST_CASE(pay_with_conversion_is_all_or_nothing)
         // nothing moved, on any leg
         BOOST_CHECK(s.Balance(payer, USD) == 4000 && s.Balance(converter, USD) == 1000 && s.Balance(converter, EUR) == 1091);
         BOOST_CHECK(s.Balance(merchant, EUR) == 909 && s.Balance(merchant, USD) == 0 && s.Balance(other, EUR) == 2000);
-        BOOST_CHECK(s.Nonce(payer) == 1 && s.Nonce(converter) == 1 && s.Nonce(merchant) == 0);
+        BOOST_CHECK(s.Nonce(payer) == 2 && s.Nonce(converter) == 2 && s.Nonce(merchant) == 0);
         BOOST_CHECK(s.CheckConservation());
     }
 
+    // the payer accepts as little as 900: the payee receives what the rate gives (909), not the least accepted
+    r = s.ApplyBatch(NextBatch(s, {PayConvert(payer, merchant, converter, USD, 1000, EUR, 900, 2)}));
+    BOOST_CHECK(r.statuses.size() == 1 && r.statuses[0] == OpStatus::OK);
+    BOOST_CHECK(s.Balance(payer, USD) == 3000 && s.Balance(converter, USD) == 2000 && s.Balance(converter, EUR) == 182 && s.Balance(merchant, EUR) == 1818);
+    BOOST_CHECK(s.CheckConservation());
+
     // a wallet converts its own money (payer = payee), then the converter stops converting
     r = s.ApplyBatch(NextBatch(s, {
-        PayConvert(payer, payer, converter, USD, 110, EUR, 100, 1),
-        SetConverter(converter, 0, 1),
-        PayConvert(payer, merchant, converter, USD, 110, EUR, 100, 2),
+        PayConvert(payer, payer, converter, USD, 110, EUR, 100, 3),
+        SetConverter(converter, 0, 2),
+        PayConvert(payer, merchant, converter, USD, 110, EUR, 100, 4),
     }));
     const std::vector<OpStatus> expected = {OpStatus::OK, OpStatus::OK, OpStatus::NOT_CONVERTER};
     BOOST_CHECK(r.statuses == expected);
-    BOOST_CHECK(s.Balance(payer, USD) == 3890 && s.Balance(payer, EUR) == 100 && s.Balance(converter, EUR) == 991);
+    BOOST_CHECK(s.Balance(payer, USD) == 2890 && s.Balance(payer, EUR) == 100 && s.Balance(converter, EUR) == 82);
     BOOST_CHECK(s.CheckConservation());
 }
 
 BOOST_AUTO_TEST_CASE(conservation_over_a_mixed_run)
 {
-    PaymentState s;
+    const ECC_Context ecc;
+    PaymentState s(INSTANCE);
     RunTotals totals;
     bool conserved = false;
     BuildRun(s, 7, 150, 12, totals, conserved);
@@ -399,7 +538,7 @@ BOOST_AUTO_TEST_CASE(conservation_over_a_mixed_run)
     // the run really went through each path
     BOOST_CHECK(totals.ok[OpType::DEPOSIT] > 18 && totals.ok[OpType::WITHDRAW] > 0 && totals.ok[OpType::SET_CONVERTER] > 2);
     BOOST_CHECK(totals.ok[OpType::PAY] > 100 && totals.ok[OpType::PAY_CONVERT] > 50);
-    for (OpStatus st : {OpStatus::BAD_AMOUNT, OpStatus::BAD_NONCE, OpStatus::BAD_PARTIES, OpStatus::INSUFFICIENT_FUNDS, OpStatus::RATE_MISMATCH, OpStatus::NOT_CONVERTER,
+    for (OpStatus st : {OpStatus::BAD_AMOUNT, OpStatus::BAD_NONCE, OpStatus::BAD_PARTIES, OpStatus::INSUFFICIENT_FUNDS, OpStatus::BELOW_WORST_RATE, OpStatus::NOT_CONVERTER,
                         OpStatus::CONVERTER_INSUFFICIENT}) {
         BOOST_CHECK(totals.statuses[st] > 0);
     }
@@ -408,14 +547,15 @@ BOOST_AUTO_TEST_CASE(conservation_over_a_mixed_run)
 BOOST_AUTO_TEST_CASE(replay_gives_the_same_root)
 {
     // one instance builds the run, three others only get the bytes
-    PaymentState builder;
+    const ECC_Context ecc;
+    PaymentState builder(INSTANCE);
     RunTotals totals;
     bool conserved = false;
     const std::vector<std::vector<uint8_t>> run = BuildRun(builder, 11, 60, 12, totals, conserved);
     BOOST_REQUIRE(conserved && run.size() == 60);
 
-    PaymentState node[3];
-    PaymentState check;
+    PaymentState node[3] = {PaymentState(INSTANCE), PaymentState(INSTANCE), PaymentState(INSTANCE)};
+    PaymentState check(INSTANCE);
     for (const std::vector<uint8_t>& bytes : run) {
         const BatchResult expected = check.ApplyBatch(bytes);
         BOOST_REQUIRE(expected.error == BatchError::NONE);
@@ -426,10 +566,10 @@ BOOST_AUTO_TEST_CASE(replay_gives_the_same_root)
     }
     for (PaymentState& n : node) BOOST_CHECK(n.Root() == builder.Root() && n.BatchCount() == 60);
 
-    const Hash256 empty_root = PaymentState().Root();
+    const Hash256 empty_root = PaymentState(INSTANCE).Root();
 
     // a batch out of turn, or twice, is refused and changes nothing
-    PaymentState late;
+    PaymentState late(INSTANCE);
     BOOST_CHECK(late.ApplyBatch(run[1]).error == BatchError::WRONG_NUMBER);
     BOOST_CHECK(late.Root() == empty_root);
     BOOST_CHECK(late.ApplyBatch(run[0]).error == BatchError::NONE);
@@ -437,35 +577,146 @@ BOOST_AUTO_TEST_CASE(replay_gives_the_same_root)
     BOOST_CHECK(late.ApplyBatch(run[0]).error == BatchError::WRONG_NUMBER);
     BOOST_CHECK(late.Root() == after_first);
 
-    // one byte changed in the first batch (the amount of the first deposit): another state, and the honest second batch
-    // does not apply to it
-    std::vector<uint8_t> forged = run[0];
-    const size_t first_deposit_amount = 49 + 3 * 12 + 4 + 2 * 130 + 1 + 96 + 4;
-    forged[first_deposit_amount] ^= 1;
-    PaymentState fooled;
-    const BatchResult rf = fooled.ApplyBatch(forged);
-    BOOST_CHECK(rf.error == BatchError::NONE);
-    BOOST_CHECK(rf.root != after_first);
-    BOOST_CHECK(fooled.ApplyBatch(run[1]).error == BatchError::WRONG_PREV_ROOT);
-    BOOST_CHECK(fooled.Root() == rf.root);
+    // one bit changed in the first batch (the amount of the first deposit): the batch is refused whole, on every node
+    Batch first;
+    BOOST_REQUIRE(ParseBatch(run[0], first));
+    BOOST_REQUIRE(first.ops.size() > 2 && first.ops[2].type == OpType::DEPOSIT);
+    first.ops[2].amount ^= 1;
+    PaymentState fooled(INSTANCE);
+    const BatchResult rf = fooled.ApplyBatch(SerializeBatch(first));
+    BOOST_CHECK(rf.error == BatchError::BAD_SIGNATURE && rf.bad_op == 2 && rf.statuses.empty());
+    BOOST_CHECK(fooled.Root() == empty_root && fooled.BatchCount() == 0);
+
+    // the same bytes do not apply to another instance, even to its empty state
+    PaymentState elsewhere(Instance(2));
+    BOOST_CHECK(elsewhere.Root() != empty_root);
+    BOOST_CHECK(elsewhere.ApplyBatch(run[0]).error == BatchError::WRONG_PREV_ROOT);
 
     // garbage is refused and changes nothing
     BOOST_CHECK(fooled.ApplyBatch({1, 2, 3}).error == BatchError::MALFORMED);
-    BOOST_CHECK(fooled.Root() == rf.root);
+    BOOST_CHECK(fooled.Root() == empty_root);
+}
+
+// Who may move what: the account named in `from`, by its signature, for this instance, once.
+BOOST_AUTO_TEST_CASE(signatures)
+{
+    const ECC_Context ecc;
+    PaymentState s(INSTANCE);
+    const AccountId alice = Acct(1), bob = Acct(2), mallory = Acct(5);
+    BOOST_REQUIRE(s.ApplyBatch(NextBatch(s, {Deposit(alice, USD, 1000, 0), Deposit(bob, USD, 1000, 0), Deposit(mallory, USD, 10, 0)})).error == BatchError::NONE);
+    const Hash256 root = s.Root();
+
+    // each batch below is refused whole: nothing moves, the honest operation next to the bad one included
+    auto refused_whole = [&](const Op& bad, uint32_t at = 1) {
+        std::vector<Op> ops = {Pay(bob, alice, USD, 1, 1), Pay(bob, alice, USD, 1, 2)};
+        ops.insert(ops.begin() + at, bad);
+        const BatchResult r = s.ApplyBatch(NextBatch(s, ops));
+        return r.error == BatchError::BAD_SIGNATURE && r.bad_op == at && r.statuses.empty() && r.root == root && s.Root() == root && s.BatchCount() == 1 &&
+               s.Balance(alice, USD) == 1000 && s.Balance(bob, USD) == 1000 && s.Nonce(bob) == 1;
+    };
+
+    // forged: mallory signs a payment out of alice's account, with its own key or under alice's key
+    Op op = Pay(alice, mallory, USD, 500, 1);
+    Sign(op, 5, INSTANCE);
+    BOOST_CHECK(refused_whole(op));
+    BOOST_CHECK(refused_whole(op, 0));
+    BOOST_CHECK(refused_whole(op, 2));
+    op.auth.key = Who(1).pub;
+    BOOST_CHECK(refused_whole(op));
+
+    // changed after alice signed: the amount, the payee, the currency, the nonce
+    const Op signed_pay = [&] {
+        Op p = Pay(alice, bob, USD, 5, 1);
+        Sign(p, 1, INSTANCE);
+        return p;
+    }();
+    op = signed_pay;
+    op.amount = 500;
+    BOOST_CHECK(refused_whole(op));
+    op = signed_pay;
+    op.to = mallory;
+    BOOST_CHECK(refused_whole(op));
+    op = signed_pay;
+    op.currency = EUR;
+    BOOST_CHECK(refused_whole(op));
+    op = signed_pay;
+    op.nonce = 2;
+    BOOST_CHECK(refused_whole(op));
+    op = signed_pay;
+    op.type = OpType::WITHDRAW; // the same fields read as another operation
+    op.to = AccountId{};
+    BOOST_CHECK(refused_whole(op));
+
+    // a conversion: the least amount accepted and the converter are signed too
+    Op conv = PayConvert(alice, bob, mallory, USD, 110, EUR, 100, 1);
+    Sign(conv, 1, INSTANCE);
+    op = conv;
+    op.recv_amount = 1;
+    BOOST_CHECK(refused_whole(op));
+    op = conv;
+    op.converter = bob;
+    BOOST_CHECK(refused_whole(op));
+
+    // agreeing to convert is the account's own word
+    op = SetConverter(alice, 1, 1);
+    Sign(op, 5, INSTANCE);
+    BOOST_CHECK(refused_whole(op));
+    // and so is a deposit, in this prototype
+    op = Deposit(alice, USD, 7, 1);
+    Sign(op, 5, INSTANCE);
+    BOOST_CHECK(refused_whole(op));
+
+    // signed by alice, for another instance
+    op = Pay(alice, bob, USD, 5, 1);
+    Sign(op, 1, Instance(2));
+    BOOST_CHECK(refused_whole(op));
+
+    // a key that is not a point of the curve (x = 5 has no y): well formed, never verifies
+    op = signed_pay;
+    op.auth.key.assign(33, 0);
+    op.auth.key[0] = 0x02;
+    op.auth.key[32] = 5;
+    op.from = AccountOfKey(KEY_ALG_SECP256K1, op.auth.key);
+    BOOST_CHECK(IsAuthWellFormed(op.auth));
+    BOOST_CHECK(refused_whole(op));
+
+    // the signed operation itself applies, once: the same bytes again, in the same batch or a later one, do nothing
+    BatchResult r = s.ApplyBatch(NextBatch(s, {signed_pay, signed_pay}));
+    BOOST_REQUIRE(r.error == BatchError::NONE);
+    BOOST_CHECK(r.statuses[0] == OpStatus::OK && r.statuses[1] == OpStatus::BAD_NONCE);
+    r = s.ApplyBatch(NextBatch(s, {signed_pay}));
+    BOOST_CHECK(r.error == BatchError::NONE && r.statuses[0] == OpStatus::BAD_NONCE);
+    BOOST_CHECK(s.Balance(alice, USD) == 995 && s.Balance(bob, USD) == 1005 && s.Nonce(alice) == 2);
+
+    // a deposit is not replayed either (it uses the account's nonce since this part)
+    Op dep = Deposit(mallory, USD, 10, 1);
+    Sign(dep, 5, INSTANCE);
+    r = s.ApplyBatch(NextBatch(s, {dep, dep}));
+    BOOST_CHECK(r.statuses[0] == OpStatus::OK && r.statuses[1] == OpStatus::BAD_NONCE && s.Balance(mallory, USD) == 20 && s.Supply(USD) == 2020);
+
+    // as it stands (no expiry): an operation that failed keeps its nonce, so the same signed bytes apply later if they then pass
+    Op big = Pay(mallory, bob, USD, 100, 2);
+    Sign(big, 5, INSTANCE);
+    r = s.ApplyBatch(NextBatch(s, {big}));
+    BOOST_CHECK(r.statuses[0] == OpStatus::INSUFFICIENT_FUNDS);
+    r = s.ApplyBatch(NextBatch(s, {Pay(alice, mallory, USD, 80, 2), big}));
+    BOOST_CHECK(r.statuses[0] == OpStatus::OK && r.statuses[1] == OpStatus::OK && s.Balance(mallory, USD) == 0);
+    BOOST_CHECK(s.CheckConservation());
 }
 
 // Fixed results: the same values must come out of every compiler, standard library and machine.
 BOOST_AUTO_TEST_CASE(fixed_roots)
 {
-    BOOST_CHECK_EQUAL(Hex(PaymentState().Root()), "fa71019a61905967c39c5f50b2d9342d0001123d0c7e173edf53201af8899e9c");
+    const ECC_Context ecc;
+    BOOST_CHECK_EQUAL(Hex(PaymentState(INSTANCE).Root()), "7677d9e290ea1aa18dfd52aba71fcc26e767f9c85dd42b3f700c2f0b4a011256");
 
-    PaymentState s;
+    PaymentState s(INSTANCE);
     RunTotals totals;
     bool conserved = false;
     BuildRun(s, 11, 60, 12, totals, conserved);
     BOOST_CHECK(conserved);
-    BOOST_CHECK_EQUAL(Hex(s.Root()), "1f9d5c8bfac83bb7c9264387fe6087e0a1c50d28a2c10ac0930db021357aff51");
-    BOOST_CHECK_EQUAL(totals.statuses[OpStatus::OK], 317);
+    BOOST_CHECK_EQUAL(Hex(s.Root()), "156159d3712c71fa0962a5a8d6225ae71c08556fc2b8e7aba3cef028bec56bc1");
+    BOOST_CHECK_EQUAL(totals.statuses[OpStatus::OK], 264);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
