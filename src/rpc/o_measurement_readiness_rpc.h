@@ -7,8 +7,6 @@ class JSONRPCRequest;
 
 void RegisterOMeasurementReadinessRPCCommands(CRPCTable &tableRPC);
 
-UniValue updateusercount(const JSONRPCRequest& request);
-UniValue updatecoinsupply(const JSONRPCRequest& request);
 UniValue getreadinessstatus(const JSONRPCRequest& request);
 UniValue getreadinessstatistics(const JSONRPCRequest& request);
 UniValue getreadyforwaterprice(const JSONRPCRequest& request);

@@ -93,6 +93,7 @@ BASE_SCRIPTS = [
     # easy to find; both run in well under a minute.
     'feature_o_blockchain_sync.py',
     'feature_o_databases.py',
+    'rpc_o_state_commands_removed.py',
     # vv Tests less than 5m vv
     'feature_fee_estimation.py',
     'feature_taproot.py',
