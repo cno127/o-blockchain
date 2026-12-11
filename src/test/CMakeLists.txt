@@ -65,6 +65,7 @@ add_executable(test_bitcoin
   net_tests.cpp
   netbase_tests.cpp
   node_warnings_tests.cpp
+  o_seeded_draw_tests.cpp
   o_brightid_db_tests.cpp
   o_business_db_tests.cpp
   o_measurement_db_tests.cpp
