@@ -24,7 +24,7 @@
 static RPCHelpMan registeruser() {
     return RPCHelpMan{
         "registeruser",
-        "\nRegister a new user in the O blockchain system.\n",
+        "Register a new user in the O blockchain system.\n",
         {
             {"publickey", RPCArg::Type::STR, RPCArg::Optional::NO, "User's public key in hex format"},
             {"government_id", RPCArg::Type::STR, RPCArg::Optional::NO, "Government ID number (will be hashed)"},
@@ -97,7 +97,7 @@ static RPCHelpMan registeruser() {
 static RPCHelpMan submitendorsement() {
     return RPCHelpMan{
         "submitendorsement",
-        "\nSubmit an endorsement for a user verification.\n",
+        "Submit an endorsement for a user verification.\n",
         {
             {"endorser_key", RPCArg::Type::STR, RPCArg::Optional::NO, "Endorser's public key in hex format"},
             {"endorsed_user", RPCArg::Type::STR, RPCArg::Optional::NO, "User being endorsed (public key)"},
@@ -193,7 +193,7 @@ static RPCHelpMan submitendorsement() {
 static RPCHelpMan getuserstatus() {
     return RPCHelpMan{
         "getuserstatus",
-        "\nGet the verification status of a user.\n",
+        "Get the verification status of a user.\n",
         {
             {"publickey", RPCArg::Type::STR, RPCArg::Optional::NO, "User's public key in hex format"},
         },
@@ -261,7 +261,7 @@ static RPCHelpMan getuserstatus() {
 static RPCHelpMan listverifiedusers() {
     return RPCHelpMan{
         "listverifiedusers",
-        "\nList all verified users in the system.\n",
+        "List all verified users in the system.\n",
         {
             {"limit", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum number of users to return (default: 100)"},
             {"offset", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Number of users to skip (default: 0)"},
@@ -334,7 +334,7 @@ static RPCHelpMan listverifiedusers() {
 static RPCHelpMan getuserstats() {
     return RPCHelpMan{
         "getuserstats",
-        "\nGet statistics about users in the O blockchain system.\n",
+        "Get statistics about users in the O blockchain system.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",

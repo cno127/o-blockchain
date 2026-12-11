@@ -10,10 +10,13 @@
  */
 
 #include <rpc/server.h>
+#include <rpc/server_util.h>
 #include <rpc/util.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <interfaces/wallet.h>
 #include <key_io.h>
+#include <node/context.h>
 #include <policy/policy.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
@@ -34,6 +37,21 @@
 using namespace OTransactions;
 using wallet::CWallet;
 using wallet::GetWalletForJSONRPCRequest;
+
+// The O transaction commands are registered with the node's commands, so their request carries
+// the node context (wallet commands are registered through the wallet loader, which hands them
+// the wallet context). Take the wallet context from the node's wallet loader, then pick the
+// wallet the usual way: the one named in /wallet/<name>, or the only wallet loaded.
+static std::shared_ptr<CWallet> GetWalletForORequest(const JSONRPCRequest& request)
+{
+    node::NodeContext& node = EnsureAnyNodeContext(request.context);
+    if (!node.wallet_loader) {
+        throw JSONRPCError(RPC_WALLET_NOT_FOUND, "This node runs without wallet support");
+    }
+    JSONRPCRequest wallet_request = request;
+    wallet_request.context = node.wallet_loader->context();
+    return GetWalletForJSONRPCRequest(wallet_request);
+}
 
 // Helper function to create and broadcast O transaction
 static UniValue CreateAndBroadcastOTransaction(
@@ -79,7 +97,7 @@ static RPCHelpMan submituserverificationtx()
 {
     return RPCHelpMan{
         "submituserverificationtx",
-        "\nCreate a USER_VERIFY blockchain transaction.\n"
+        "Create a USER_VERIFY blockchain transaction.\n"
         "This transaction will be validated and stored by all nodes.\n",
         {
             {"user_id", RPCArg::Type::STR, RPCArg::Optional::NO, "Unique user ID from identity provider"},
@@ -108,7 +126,7 @@ static RPCHelpMan submituserverificationtx()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
             if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
             
             LOCK(pwallet->cs_wallet);
@@ -218,7 +236,7 @@ static RPCHelpMan submitwaterpricetx()
 {
     return RPCHelpMan{
         "submitwaterpricetx",
-        "\nCreate a WATER_PRICE blockchain transaction.\n"
+        "Create a WATER_PRICE blockchain transaction.\n"
         "This transaction will be validated and stored by all nodes.\n",
         {
             {"currency_code", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (USD, EUR, JPY, etc.)"},
@@ -244,7 +262,7 @@ static RPCHelpMan submitwaterpricetx()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
             if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
             
             LOCK(pwallet->cs_wallet);
@@ -331,7 +349,7 @@ static RPCHelpMan submitexchangeratetx()
 {
     return RPCHelpMan{
         "submitexchangeratetx",
-        "\nCreate an EXCHANGE_RATE blockchain transaction.\n"
+        "Create an EXCHANGE_RATE blockchain transaction.\n"
         "This transaction will be validated and stored by all nodes.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "From currency (e.g., OUSD)"},
@@ -358,7 +376,7 @@ static RPCHelpMan submitexchangeratetx()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
             if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
             
             LOCK(pwallet->cs_wallet);
@@ -445,7 +463,7 @@ static RPCHelpMan submitvalidationtx()
 {
     return RPCHelpMan{
         "submitvalidationtx",
-        "\nCreate a MEASUREMENT_VALIDATION blockchain transaction.\n"
+        "Create a MEASUREMENT_VALIDATION blockchain transaction.\n"
         "This transaction will be validated and stored by all nodes.\n",
         {
             {"measurement_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "ID of measurement being validated"},
@@ -470,7 +488,7 @@ static RPCHelpMan submitvalidationtx()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
             if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
             
             LOCK(pwallet->cs_wallet);
@@ -559,7 +577,7 @@ static RPCHelpMan submitinvitetx()
 {
     return RPCHelpMan{
         "submitinvitetx",
-        "\nCreate a MEASUREMENT_INVITE blockchain transaction.\n"
+        "Create a MEASUREMENT_INVITE blockchain transaction.\n"
         "This transaction will be validated and stored by all nodes.\n"
         "NOTE: Usually called by system/miner automatically.\n",
         {
@@ -586,7 +604,7 @@ static RPCHelpMan submitinvitetx()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
         {
             // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
             if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
             
             // Parse parameters
