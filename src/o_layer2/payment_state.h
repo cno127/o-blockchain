@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 /**
@@ -28,7 +29,8 @@
  * bytes of the operation, which hold the account's nonce. So an operation cannot be changed, used twice, or moved to
  * another instance. A batch that holds one operation whose signature does not verify is refused whole.
  *
- * What this file is NOT (test value only, nothing here is linked into the node):
+ * What this file is NOT (test value only; the node links it only for the test option -olayer2prototype, see
+ * o_layer2/service.h):
  *  - no sequencer, no network, no storage: a caller hands the batches over, the state lives in memory;
  *  - no Layer 1 link: a DEPOSIT / WITHDRAW is not checked against the chain and the root is not posted to it, so a
  *    DEPOSIT is a test credit an account signs for itself;
@@ -98,14 +100,22 @@ struct Op {
     Amount recv_amount{0};       //!< PAY_CONVERT: the least the payee must receive (the payer's worst acceptable rate)
     uint64_t nonce{0};           //!< number of operations of `from` already applied
     uint8_t flag{0};             //!< SET_CONVERTER: 1 = on, 0 = off
+    Hash256 reference{};         //!< PAY, PAY_CONVERT: what the payment is for (the id of a payment request), or zero.
+                                 //!< Signed and carried; the executor does not read it.
     OpAuth auth;                 //!< not part of the signed bytes
 };
 
 /** Account id of a key: SHA256(algorithm byte, length, key bytes), the byte form of the Layer 1 key type. */
 AccountId AccountOfKey(uint8_t alg, const std::vector<uint8_t>& key);
 
-/** The 130 bytes of an operation that are signed (everything but `auth`). */
+/** The 162 bytes of an operation that are signed (everything but `auth`). */
 std::vector<uint8_t> SerializeOpBody(const Op& op);
+
+/** One operation as it stands in a batch: the signed bytes, then the key and the signature. What a wallet submits. */
+std::vector<uint8_t> SerializeOp(const Op& op);
+
+/** Strict, like ParseBatch: one byte form, nothing after the end. */
+bool ParseOp(const std::vector<uint8_t>& bytes, Op& out);
 
 /** What the account signs: SHA256("OL2O", format version, instance id, SerializeOpBody(op)). */
 Hash256 OpSigningHash(const Hash256& instance_id, const Op& op);
@@ -167,6 +177,8 @@ public:
     Hash256 Root() const;
 
     Amount Balance(const AccountId& account, CurrencyId currency) const;
+    /** Every currency the account holds, ascending by currency. */
+    std::vector<std::pair<CurrencyId, Amount>> Balances(const AccountId& account) const;
     uint64_t Nonce(const AccountId& account) const;
     bool IsConverter(const AccountId& account) const;
     /** Deposits minus withdrawals of the currency. */

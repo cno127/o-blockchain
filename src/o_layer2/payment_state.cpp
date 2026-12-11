@@ -18,8 +18,8 @@ namespace {
 constexpr uint8_t BATCH_MAGIC[4] = {'O', 'L', '2', 'B'};
 constexpr uint8_t STATE_MAGIC[4] = {'O', 'L', '2', 'S'};
 constexpr uint8_t OP_MAGIC[4] = {'O', 'L', '2', 'O'};
-constexpr uint8_t FORMAT_VERSION = 2; // 2 = operations carry a key and a signature
-constexpr size_t OP_BODY_SIZE = 1 + 32 + 32 + 32 + 4 + 8 + 4 + 8 + 8 + 1; // 130, the signed bytes
+constexpr uint8_t FORMAT_VERSION = 3; // 2 = operations carry a key and a signature, 3 = and a reference
+constexpr size_t OP_BODY_SIZE = 1 + 32 + 32 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 32; // 162, the signed bytes
 constexpr size_t OP_AUTH_MIN_SIZE = 1 + 2 + 2;                             // algorithm, key length, signature length
 constexpr size_t RATE_SIZE = 4 + 4 + 4;
 constexpr size_t BATCH_HEADER_SIZE = 4 + 1 + 8 + 32 + 4; // magic, version, number, prev_root, rate count
@@ -97,16 +97,17 @@ bool IsCanonical(const Op& op)
     const bool no_to = IsZero(op.to);
     const bool no_converter = IsZero(op.converter);
     const bool no_recv = op.recv_currency == 0 && op.recv_amount == 0;
+    const bool no_reference = IsZero(op.reference);
     switch (op.type) {
     case OpType::DEPOSIT:
     case OpType::WITHDRAW:
-        return no_to && no_converter && no_recv && op.flag == 0;
+        return no_to && no_converter && no_recv && op.flag == 0 && no_reference;
     case OpType::PAY:
         return no_converter && no_recv && op.flag == 0;
     case OpType::PAY_CONVERT:
         return op.flag == 0;
     case OpType::SET_CONVERTER:
-        return no_to && no_converter && no_recv && op.currency == 0 && op.amount == 0 && op.flag <= 1;
+        return no_to && no_converter && no_recv && op.currency == 0 && op.amount == 0 && op.flag <= 1 && no_reference;
     }
     return false; // unknown type
 }
@@ -130,9 +131,62 @@ void PutOpBody(std::vector<uint8_t>& v, const Op& op)
     Put64(v, static_cast<uint64_t>(op.recv_amount));
     Put64(v, op.nonce);
     Put8(v, op.flag);
+    PutBytes(v, op.reference);
+}
+
+void PutOp(std::vector<uint8_t>& v, const Op& op)
+{
+    PutOpBody(v, op);
+    Put8(v, op.auth.alg);
+    Put16(v, static_cast<uint16_t>(op.auth.key.size()));
+    v.insert(v.end(), op.auth.key.begin(), op.auth.key.end());
+    Put16(v, static_cast<uint16_t>(op.auth.sig.size()));
+    v.insert(v.end(), op.auth.sig.begin(), op.auth.sig.end());
+}
+
+// One operation from the reader. False = not the byte form of an operation (the reader is then of no more use).
+bool ReadOp(Reader& r, Op& op)
+{
+    if (r.Left() < OP_BODY_SIZE + OP_AUTH_MIN_SIZE) return false;
+    op.type = static_cast<OpType>(r.Get8());
+    op.from = r.GetBytes();
+    op.to = r.GetBytes();
+    op.converter = r.GetBytes();
+    op.currency = r.Get32();
+    op.amount = static_cast<Amount>(r.Get64());
+    op.recv_currency = r.Get32();
+    op.recv_amount = static_cast<Amount>(r.Get64());
+    op.nonce = r.Get64();
+    op.flag = r.Get8();
+    op.reference = r.GetBytes();
+    if (!IsCanonical(op)) return false;
+    op.auth.alg = r.Get8();
+    const size_t key_size = r.Get16();
+    if (r.Left() < key_size + 2) return false;
+    op.auth.key = r.GetVector(key_size);
+    const size_t sig_size = r.Get16();
+    if (r.Left() < sig_size) return false;
+    op.auth.sig = r.GetVector(sig_size);
+    return IsAuthWellFormed(op.auth); // known algorithm, one byte form of the key and of the signature
 }
 
 } // namespace
+
+std::vector<uint8_t> SerializeOp(const Op& op)
+{
+    std::vector<uint8_t> v;
+    PutOp(v, op);
+    return v;
+}
+
+bool ParseOp(const std::vector<uint8_t>& bytes, Op& out)
+{
+    Reader r(bytes);
+    Op op;
+    if (!ReadOp(r, op) || r.Left() != 0) return false;
+    out = std::move(op);
+    return true;
+}
 
 AccountId AccountOfKey(uint8_t alg, const std::vector<uint8_t>& key)
 {
@@ -183,14 +237,7 @@ std::vector<uint8_t> SerializeBatch(const Batch& batch)
         Put32(v, r.den);
     }
     Put32(v, static_cast<uint32_t>(batch.ops.size()));
-    for (const Op& op : batch.ops) {
-        PutOpBody(v, op);
-        Put8(v, op.auth.alg);
-        Put16(v, static_cast<uint16_t>(op.auth.key.size()));
-        v.insert(v.end(), op.auth.key.begin(), op.auth.key.end());
-        Put16(v, static_cast<uint16_t>(op.auth.sig.size()));
-        v.insert(v.end(), op.auth.sig.begin(), op.auth.sig.end());
-    }
+    for (const Op& op : batch.ops) PutOp(v, op);
     return v;
 }
 
@@ -224,27 +271,8 @@ bool ParseBatch(const std::vector<uint8_t>& bytes, Batch& out)
     if (r.Left() < n_ops * (OP_BODY_SIZE + OP_AUTH_MIN_SIZE)) return false;
     b.ops.reserve(n_ops);
     for (uint64_t i = 0; i < n_ops; ++i) {
-        if (r.Left() < OP_BODY_SIZE + OP_AUTH_MIN_SIZE) return false;
         Op op;
-        op.type = static_cast<OpType>(r.Get8());
-        op.from = r.GetBytes();
-        op.to = r.GetBytes();
-        op.converter = r.GetBytes();
-        op.currency = r.Get32();
-        op.amount = static_cast<Amount>(r.Get64());
-        op.recv_currency = r.Get32();
-        op.recv_amount = static_cast<Amount>(r.Get64());
-        op.nonce = r.Get64();
-        op.flag = r.Get8();
-        if (!IsCanonical(op)) return false;
-        op.auth.alg = r.Get8();
-        const size_t key_size = r.Get16();
-        if (r.Left() < key_size + 2) return false;
-        op.auth.key = r.GetVector(key_size);
-        const size_t sig_size = r.Get16();
-        if (r.Left() < sig_size) return false;
-        op.auth.sig = r.GetVector(sig_size);
-        if (!IsAuthWellFormed(op.auth)) return false; // known algorithm, one byte form of the key and of the signature
+        if (!ReadOp(r, op)) return false;
         b.ops.push_back(std::move(op));
     }
     if (r.Left() != 0) return false; // exact length: nothing after the last operation
@@ -324,6 +352,13 @@ void PaymentState::Debit(Account& account, CurrencyId currency, Amount amount)
 }
 
 Amount PaymentState::Balance(const AccountId& account, CurrencyId currency) const { return Held(Find(account), currency); }
+
+std::vector<std::pair<CurrencyId, Amount>> PaymentState::Balances(const AccountId& account) const
+{
+    const Account* a = Find(account);
+    if (a == nullptr) return {};
+    return {a->balances.begin(), a->balances.end()};
+}
 
 uint64_t PaymentState::Nonce(const AccountId& account) const
 {

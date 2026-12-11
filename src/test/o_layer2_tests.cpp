@@ -8,6 +8,7 @@
 
 #include <o_layer2/op_auth.h>
 #include <o_layer2/payment_state.h>
+#include <o_layer2/service.h>
 
 #include <key.h>
 #include <pubkey.h>
@@ -16,7 +17,11 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstddef>
+#include <ctime>
+#include <fstream>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
 #include <map>
 #include <span>
 #include <string>
@@ -327,8 +332,18 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
         auth_bytes += 1 + 2 + 33 + 2 + op.auth.sig.size();
     }
     const std::vector<uint8_t> bytes = SerializeBatch(b);
-    BOOST_CHECK_EQUAL(bytes.size(), 49U + 3 * 12 + 4 + 5 * 130 + auth_bytes);
-    BOOST_CHECK_EQUAL(SerializeOpBody(b.ops[2]).size(), 130U);
+    BOOST_CHECK_EQUAL(bytes.size(), 49U + 3 * 12 + 4 + 5 * 162 + auth_bytes);
+    BOOST_CHECK_EQUAL(SerializeOpBody(b.ops[2]).size(), 162U);
+
+    // one operation alone has the same byte form as in a batch
+    Op alone;
+    BOOST_REQUIRE(ParseOp(SerializeOp(b.ops[2]), alone));
+    BOOST_CHECK(SerializeOp(alone) == SerializeOp(b.ops[2]) && alone.recv_amount == 90);
+    std::vector<uint8_t> one = SerializeOp(b.ops[2]);
+    one.push_back(0);
+    BOOST_CHECK(!ParseOp(one, alone));
+    one.resize(100);
+    BOOST_CHECK(!ParseOp(one, alone));
 
     Batch parsed;
     BOOST_REQUIRE(ParseBatch(bytes, parsed));
@@ -352,7 +367,9 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     v = bytes;
     v[4] = 1;
     BOOST_CHECK(refused(v)); // the version of the first part (no signatures)
-    v[4] = 3;
+    v[4] = 2;
+    BOOST_CHECK(refused(v)); // signatures, no reference
+    v[4] = 4;
     BOOST_CHECK(refused(v)); // a version not written yet
     BOOST_CHECK(refused({}));
 
@@ -371,6 +388,12 @@ BOOST_AUTO_TEST_CASE(batch_has_one_byte_form)
     c = b;
     c.ops[0].to = Acct(2);
     BOOST_CHECK(refused(SerializeBatch(c))); // a field DEPOSIT does not use
+    c = b;
+    c.ops[3].reference[0] = 1;
+    BOOST_CHECK(refused(SerializeBatch(c))); // a reference on a withdrawal
+    c = b;
+    c.ops[1].reference[0] = 1;
+    BOOST_CHECK(!refused(SerializeBatch(c))); // a payment may carry one (the parser does not check signatures)
     c = b;
     c.ops[4].flag = 2;
     BOOST_CHECK(refused(SerializeBatch(c)));
@@ -647,6 +670,11 @@ BOOST_AUTO_TEST_CASE(signatures)
     op.to = AccountId{};
     BOOST_CHECK(refused_whole(op));
 
+    // what the payment is for is signed too
+    op = signed_pay;
+    op.reference[7] = 1;
+    BOOST_CHECK(refused_whole(op));
+
     // a conversion: the least amount accepted and the converter are signed too
     Op conv = PayConvert(alice, bob, mallory, USD, 110, EUR, 100, 1);
     Sign(conv, 1, INSTANCE);
@@ -704,18 +732,166 @@ BOOST_AUTO_TEST_CASE(signatures)
     BOOST_CHECK(s.CheckConservation());
 }
 
+// The node's side of the prototype: queue, single batch maker, payment requests, log and replay (o_layer2/service.h).
+BOOST_AUTO_TEST_CASE(service_queue_batches_requests_and_replay)
+{
+    const ECC_Context ecc;
+    const std::string log = (std::filesystem::temp_directory_path() / ("o_layer2_tests_" + std::to_string(static_cast<long long>(std::time(nullptr))) + "_" + std::to_string(static_cast<long long>(std::clock())) + ".log")).string();
+    std::remove(log.c_str());
+    const AccountId wallet = Acct(1), merchant = Acct(2), converter = Acct(3);
+    auto submit = [](Service& s, Op op, Hash256& id) {
+        if (op.auth.sig.empty()) Sign(op, KnownAccounts().at(op.from), s.InstanceId());
+        return s.Submit(SerializeOp(op), id);
+    };
+    Hash256 id{}, pay_id{}, conv_id{}, small_id{};
+    Hash256 root_before_restart{};
+    PaymentRequest plain, converted, unpaid;
+    {
+        Service s(INSTANCE, log);
+        std::string error;
+        BOOST_REQUIRE(s.Load(error));
+        BOOST_CHECK(!s.MakeBatch().made); // nothing queued: no batch
+        BOOST_CHECK(s.SetRates(TestRates()));
+        BOOST_CHECK(!s.SetRates({{EUR, 1, 1}, {USD, 1, 1}}));
+
+        BOOST_CHECK(submit(s, Deposit(wallet, USD, 5000, 0), id) == SubmitError::NONE);
+        BOOST_CHECK(s.GetOp(id).state == OpState::QUEUED && s.Queued() == 1);
+        BOOST_CHECK(submit(s, Deposit(wallet, USD, 5000, 0), id) == SubmitError::ALREADY_KNOWN); // the same bytes
+        BOOST_CHECK(submit(s, Deposit(converter, EUR, 4000, 0), id) == SubmitError::NONE);
+        BOOST_CHECK(submit(s, SetConverter(converter, 1, 1), id) == SubmitError::NONE);
+
+        // refused at the door: never in the queue, never in a batch
+        Op forged = Pay(wallet, merchant, USD, 10, 1);
+        Sign(forged, 2, INSTANCE); // the merchant signs a payment out of the wallet
+        BOOST_CHECK(submit(s, forged, id) == SubmitError::BAD_SIGNATURE);
+        Op elsewhere = Pay(wallet, merchant, USD, 10, 1);
+        Sign(elsewhere, 1, Instance(2));
+        BOOST_CHECK(submit(s, elsewhere, id) == SubmitError::BAD_SIGNATURE);
+        Op altered = Pay(wallet, merchant, USD, 10, 1);
+        Sign(altered, 1, INSTANCE);
+        altered.amount = 4000;
+        BOOST_CHECK(submit(s, altered, id) == SubmitError::BAD_SIGNATURE);
+        BOOST_CHECK(s.Submit({1, 2, 3}, id) == SubmitError::MALFORMED);
+        BOOST_CHECK_EQUAL(s.Queued(), 3U);
+
+        // the merchant asks for 300 USD and for 909 EUR; and for 50 USD that will be underpaid
+        BOOST_REQUIRE(s.CreateRequest(merchant, USD, 300, "order 1", plain));
+        BOOST_REQUIRE(s.CreateRequest(merchant, EUR, 909, "order 2", converted));
+        BOOST_REQUIRE(s.CreateRequest(merchant, USD, 50, "order 3", unpaid));
+        PaymentRequest twin;
+        BOOST_REQUIRE(s.CreateRequest(merchant, USD, 300, "order 1", twin));
+        BOOST_CHECK(twin.id != plain.id); // two equal requests, two ids
+        BOOST_CHECK(!s.CreateRequest(merchant, USD, 0, "", twin));
+        BOOST_CHECK(!s.CreateRequest(merchant, USD, 1, std::string(65, 'x'), twin));
+
+        Op pay = Pay(wallet, merchant, USD, 300, 1);
+        pay.reference = plain.id;
+        BOOST_CHECK(submit(s, pay, pay_id) == SubmitError::NONE);
+        Op conv = PayConvert(wallet, merchant, converter, USD, 1000, EUR, 900, 2); // accepts as little as 900; the rate gives 909
+        conv.reference = converted.id;
+        BOOST_CHECK(submit(s, conv, conv_id) == SubmitError::NONE);
+        Op small = Pay(wallet, merchant, USD, 49, 3);
+        small.reference = unpaid.id;
+        BOOST_CHECK(submit(s, small, small_id) == SubmitError::NONE);
+        // three payments that carry a request's id and must NOT pay it: to another payee, in another currency, and one that fails
+        PaymentRequest other_payee, other_currency, never;
+        BOOST_REQUIRE(s.CreateRequest(merchant, USD, 300, "order 5", other_payee));
+        BOOST_REQUIRE(s.CreateRequest(merchant, EUR, 100, "order 6", other_currency));
+        BOOST_REQUIRE(s.CreateRequest(merchant, USD, 9000, "order 7", never));
+        Op wrong = Pay(wallet, converter, USD, 300, 4);
+        wrong.reference = other_payee.id;
+        BOOST_CHECK(submit(s, wrong, id) == SubmitError::NONE);
+        wrong = Pay(wallet, merchant, USD, 300, 5);
+        wrong.reference = other_currency.id;
+        BOOST_CHECK(submit(s, wrong, id) == SubmitError::NONE);
+        Op too_much = Pay(wallet, merchant, USD, 9000, 6);
+        too_much.reference = never.id;
+        Hash256 too_much_id{};
+        BOOST_CHECK(submit(s, too_much, too_much_id) == SubmitError::NONE);
+
+        const MadeBatch made = s.MakeBatch();
+        BOOST_REQUIRE(made.made);
+        BOOST_CHECK(made.number == 1 && made.operations == 9 && made.applied == 8 && made.root == s.Root() && s.Queued() == 0);
+        BOOST_CHECK(s.GetOp(pay_id).state == OpState::APPLIED && s.GetOp(pay_id).batch == 1 && s.GetOp(pay_id).position == 3);
+        BOOST_CHECK(s.GetOp(too_much_id).state == OpState::FAILED && s.GetOp(too_much_id).status == OpStatus::INSUFFICIENT_FUNDS);
+        BOOST_CHECK(submit(s, pay, id) == SubmitError::ALREADY_KNOWN); // an applied operation is not taken twice
+
+        BOOST_REQUIRE(s.GetRequest(plain.id, plain) && s.GetRequest(converted.id, converted) && s.GetRequest(unpaid.id, unpaid) && s.GetRequest(twin.id, twin));
+        BOOST_CHECK(plain.paid && plain.paid_batch == 1 && plain.paid_op == pay_id && plain.payer == wallet && plain.received == 300);
+        BOOST_CHECK(converted.paid && converted.paid_op == conv_id && converted.received == 909);
+        BOOST_CHECK(!unpaid.paid && !twin.paid); // 49 for 50 is not a payment of the request; the twin has its own id
+        BOOST_REQUIRE(s.GetRequest(other_payee.id, other_payee) && s.GetRequest(other_currency.id, other_currency) && s.GetRequest(never.id, never));
+        BOOST_CHECK(!other_payee.paid && !other_currency.paid && !never.paid);
+
+        const AccountView m = s.GetAccount(merchant);
+        BOOST_CHECK(m.nonce == 0 && m.balances.size() == 2 && m.balances[0].second == 649 && m.balances[1].second == 909);
+
+        // a failed operation may come back: once the wallet holds enough, the same bytes apply
+        BOOST_CHECK(submit(s, Deposit(wallet, USD, 9000, 6), id) == SubmitError::NONE);
+        Op second = Pay(wallet, merchant, USD, 300, 7); // a second payment under a request already paid
+        second.reference = plain.id;
+        BOOST_CHECK(submit(s, second, id) == SubmitError::NONE);
+        BOOST_CHECK(s.MakeBatch().applied == 2);
+        BOOST_REQUIRE(s.GetRequest(plain.id, plain));
+        BOOST_CHECK(plain.paid_batch == 1 && plain.paid_op == pay_id); // the request keeps its first payment
+        BOOST_CHECK(submit(s, too_much, id) == SubmitError::NONE); // state FAILED: taken again
+        BOOST_CHECK(s.MakeBatch().applied == 0);                   // its nonce (6) was used by the deposit: bad_nonce
+        BOOST_CHECK(s.GetOp(too_much_id).status == OpStatus::BAD_NONCE && s.BatchCount() == 3);
+
+        // an operation still in the queue when the node stops is not kept
+        BOOST_CHECK(submit(s, Pay(wallet, merchant, USD, 1, 8), id) == SubmitError::NONE);
+        root_before_restart = s.Root();
+    }
+    {
+        // a restart: the log replays to the same root, statuses and paid requests
+        Service s(INSTANCE, log);
+        std::string error;
+        BOOST_REQUIRE(s.Load(error));
+        BOOST_CHECK(s.Root() == root_before_restart && s.BatchCount() == 3 && s.Queued() == 0);
+        BOOST_CHECK(s.GetOp(id).state == OpState::UNKNOWN);
+        BOOST_CHECK(s.GetOp(pay_id).state == OpState::APPLIED && s.GetOp(conv_id).batch == 1);
+        PaymentRequest again;
+        BOOST_REQUIRE(s.GetRequest(converted.id, again));
+        BOOST_CHECK(again.paid && again.paid_op == conv_id && again.received == 909 && again.reference == "order 2");
+        BOOST_REQUIRE(s.GetRequest(unpaid.id, again));
+        BOOST_CHECK(!again.paid);
+        BOOST_CHECK(s.Rates().size() == 3); // the table of the last batch
+    }
+    {
+        // a record cut short at the end is dropped, and the log goes on from there
+        { std::ofstream f(log, std::ios::binary | std::ios::app); f.write("B\x40\x00\x00\x00half", 9); }
+        Service s(INSTANCE, log);
+        std::string error;
+        BOOST_REQUIRE(s.Load(error));
+        BOOST_CHECK(s.Root() == root_before_restart);
+        BOOST_CHECK(submit(s, Pay(wallet, merchant, USD, 1, 8), id) == SubmitError::NONE);
+        BOOST_REQUIRE(s.MakeBatch().made);
+        root_before_restart = s.Root();
+        Service t(INSTANCE, log);
+        BOOST_REQUIRE(t.Load(error));
+        BOOST_CHECK(t.Root() == root_before_restart && t.BatchCount() == 4);
+    }
+    {
+        // the log of one instance does not replay on another: the service says so and serves nothing
+        Service s(Instance(2), log);
+        std::string error;
+        BOOST_CHECK(!s.Load(error) && !error.empty());
+    }
+    std::remove(log.c_str());
+}
+
 // Fixed results: the same values must come out of every compiler, standard library and machine.
 BOOST_AUTO_TEST_CASE(fixed_roots)
 {
     const ECC_Context ecc;
-    BOOST_CHECK_EQUAL(Hex(PaymentState(INSTANCE).Root()), "7677d9e290ea1aa18dfd52aba71fcc26e767f9c85dd42b3f700c2f0b4a011256");
+    BOOST_CHECK_EQUAL(Hex(PaymentState(INSTANCE).Root()), "319f4585a04cac29abbdb8a7c29e47cb10870a7bb92443d19c75bfbf31840557");
 
     PaymentState s(INSTANCE);
     RunTotals totals;
     bool conserved = false;
     BuildRun(s, 11, 60, 12, totals, conserved);
     BOOST_CHECK(conserved);
-    BOOST_CHECK_EQUAL(Hex(s.Root()), "156159d3712c71fa0962a5a8d6225ae71c08556fc2b8e7aba3cef028bec56bc1");
+    BOOST_CHECK_EQUAL(Hex(s.Root()), "e61648b781bc8c381ff390447b90bc03cd47fef875d04608c97d2590bf369314");
     BOOST_CHECK_EQUAL(totals.statuses[OpStatus::OK], 264);
 }
 

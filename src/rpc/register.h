@@ -34,6 +34,7 @@ void RegisterOMeasurementReadinessRPCCommands(CRPCTable &tableRPC);
 void RegisterOUserVerificationRPCCommands(CRPCTable &tableRPC);
 void RegisterOBlockchainTxRPCCommands(CRPCTable &tableRPC);
 void RegisterOCurrencyRPCCommands(CRPCTable &tableRPC);
+void RegisterOLayer2RPCCommands(CRPCTable &tableRPC); // Layer 2 prototype (test option -olayer2prototype)
 // void RegisterOCurrencyLifecycleRPCCommands(CRPCTable &tableRPC);  // Temporarily disabled
 // void RegisterOBrightIDRPCCommands(CRPCTable &tableRPC);  // Temporarily disabled
 // void RegisterOBlockchainRPCCommands(CRPCTable &tableRPC);
@@ -65,6 +66,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
            RegisterOUserVerificationRPCCommands(t);
            RegisterOBlockchainTxRPCCommands(t);
            RegisterOCurrencyRPCCommands(t);
+           RegisterOLayer2RPCCommands(t);
            // RegisterOCurrencyLifecycleRPCCommands(t);  // Temporarily disabled
            // RegisterOBrightIDRPCCommands(t);  // Temporarily disabled
            // RegisterOBlockchainRPCCommands(t);
