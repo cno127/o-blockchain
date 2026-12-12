@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](COPYING)
 [![Status](https://img.shields.io/badge/status-prototype-yellow.svg)]()
 [![Wiki](https://img.shields.io/badge/docs-wiki-blue.svg)](https://github.com/cno127/o-blockchain/wiki)
-[![Bitcoin Core](https://img.shields.io/badge/based%20on-Bitcoin%20Core%2027.0-orange.svg)](https://github.com/bitcoin/bitcoin)
+[![Bitcoin Core](https://img.shields.io/badge/based%20on-Bitcoin%20Core-orange.svg)](https://github.com/bitcoin/bitcoin)
 
 ## ⚠️ Development Status — read this first
 
@@ -14,11 +14,14 @@
 an idea, gather feedback, and attract collaborators. We are looking for
 contributors, not customers.
 
-- 🔬 **Stage**: architectural exploration on a Bitcoin Core 27.0 fork
+- 🔬 **Stage**: architectural exploration on a fork of Bitcoin Core (the tree
+  identifies itself as development version 29.99)
 - 🧪 **Consensus code**: several consensus-critical problems are known and
   **openly tracked** — see [Current Status & Open Problems](#-current-status--open-problems)
 - 📏 **No performance claims**: we publish measured numbers or nothing.
   Correctness comes before throughput.
+- 🪙 **Nothing here has value**: there is no network, no coin and no sale. The
+  mainnet genesis block is not mined.
 - 📝 **Feedback and contributions welcome** — the open problems below are the
   best entry points
 
@@ -52,71 +55,139 @@ The design rationale is documented in the
 
 ## 🧭 Current Status & Open Problems
 
-Honest snapshot (August 2026). Active work happens on the
-[`ARCH-GlobalPaymentsV1`](https://github.com/cno127/o-blockchain/tree/ARCH-GlobalPaymentsV1)
-branch; a full spec-conformance audit lives at
-[`doc/SPEC_CONFORMANCE_AUDIT_2026-08.md`](https://github.com/cno127/o-blockchain/blob/ARCH-GlobalPaymentsV1/doc/SPEC_CONFORMANCE_AUDIT_2026-08.md).
+Honest snapshot (December 2026). All work is on `main`. The audit of August
+2026 is at [`doc/SPEC_CONFORMANCE_AUDIT_2026-08.md`](doc/SPEC_CONFORMANCE_AUDIT_2026-08.md);
+several of its findings are fixed since, the list below is the current one.
 
 ### What works today
 
-- Builds on Linux via CMake; CI (`.github/workflows/ci.yml`) builds `main`,
-  runs the unit-test suites and the O regtest functional tests on every PR
-- Multi-currency UTXO data structures and O-specific transaction types
-  (user verification, water price, exchange rate, validation, invitations)
-- Measurement submission → validation → statistical averaging → stability
-  detection → stabilization minting, end-to-end **in regtest**
-- Deterministic, consensus-seeded random draws for stabilization recipients
-  and endorser selection (recently fixed — verification tests still wanted,
-  see issue [#3](https://github.com/cno127/o-blockchain/issues/3))
+Each line but the last is checked by a test that runs in CI.
 
-### Known open problems (help wanted)
+- **Build and tests**: Linux build with CMake; CI builds every pull request and
+  runs the unit tests and the O functional tests on a local test network
+  (regtest). CI is green when no test fails outside a tracked list of known
+  failures (50 of 161 unit-test programs today, about 30 of them for one cause:
+  the mainnet genesis block is not mined). A new failure turns it red.
+- **O messages reach the chain**: a user verification, a water price, an
+  exchange rate, a validation or an invitation is signed by the wallet,
+  relayed, mined, and read by the other nodes.
+- **O state follows the chain**: the identity and measurement databases are
+  written when a block joins the chain and undone when it leaves; a refused
+  block writes nothing.
+- **Network-agreed random draws** (who receives a stabilization payment, who
+  endorses) are seeded from block data, so every node draws the same names.
+- **Keys can change algorithm**: every O public key carries an algorithm byte,
+  and an identity provider's approval needs two signatures, secp256k1 and
+  ML-DSA-44 (post-quantum).
+- **Layer 2 prototype** (`src/o_layer2/`, node option `-olayer2prototype`,
+  refused on mainnet): one shared multi-currency payment state, signed
+  operations, payments with conversion as one operation, a batch maker and
+  followers that re-run its batches. Test credits only: no link to Layer 1.
+- **Basic income and planetary restoration, as arithmetic only**
+  (`src/o_basic_income/`, `src/o_restoration/`): the rules of the articles
+  written as tested functions. No node code calls them. **No coin is created.**
+- **A test environment** (`contrib/o-testenv/`): one script builds the node
+  without root, one script walks the O flows step by step on 2 to 4 nodes and
+  writes a report of what passes, what fails for a known cause, and what is new.
 
-These are tracked as GitHub issues with `open-problem` labels, file:line
-pointers, and concrete deliverables. Claim one by commenting.
+### What does not work
 
-| Issue | Problem | Severity |
-|-------|---------|----------|
-| [#3](https://github.com/cno127/o-blockchain/issues/3) | Verify deterministic recipient selection + adversarial tests | consensus-critical |
-| [#4](https://github.com/cno127/o-blockchain/issues/4) | Stabilization validation paths need consolidation/verification | consensus-critical |
-| [#5](https://github.com/cno127/o-blockchain/issues/5) | Monetary state is RAM-only — no persistence, no reorg rollback | consensus-critical |
-| [#6](https://github.com/cno127/o-blockchain/issues/6) | Floating point in consensus-path mint sizing | consensus-critical |
-| [#7](https://github.com/cno127/o-blockchain/issues/7) | Define "transaction volume" for mint sizing (decided: L1-only, Bitcoin-style) | design |
-| [#8](https://github.com/cno127/o-blockchain/issues/8) | Wire `CMultiCurrencyTxOut` into the live transaction path | enhancement |
-| [#9](https://github.com/cno127/o-blockchain/issues/9) | Stratified, objective-driven measurement invitation sampling | enhancement |
-| [#10](https://github.com/cno127/o-blockchain/issues/10) | FX-triangle consistency + per-currency conservation tests | good first issue |
-| [#11](https://github.com/cno127/o-blockchain/issues/11) | Imputed reference rates for unmeasurable regions | enhancement |
-| [#12](https://github.com/cno127/o-blockchain/issues/12) | Monetary simulation: does incentive stabilization hold the peg? | good first issue — **no C++ required**, ideal for economists/data scientists |
+The first two stop the whole flow; start there.
 
-See the full list: [open issues](https://github.com/cno127/o-blockchain/issues).
+- **No user can be verified on a test network.** A verification needs the
+  signature of an identity provider, and no provider exists
+  ([#55](https://github.com/cno127/o-blockchain/issues/55)). So invitations,
+  measurements and validations are refused after it. Who the real providers
+  are is not decided.
+- **No stabilization payment can be put in a block.** The protocol's own
+  payments have no input, and a transaction without input is refused
+  ([#16](https://github.com/cno127/o-blockchain/issues/16)). No mint has ever
+  happened in a test. Basic income and restoration payments would use the same
+  carriage.
+- **A measurement is stored without checking its signature**
+  ([#19](https://github.com/cno127/o-blockchain/issues/19)).
+- **The size of a mint is computed in floating point**
+  ([#6](https://github.com/cno127/o-blockchain/issues/6)).
+- **Every amount on Layer 1 is still a single-currency amount**: the
+  multi-currency output type exists and is not used
+  ([#8](https://github.com/cno127/o-blockchain/issues/8)).
+
+### Open issues (help wanted)
+
+Each one has code pointers and a concrete deliverable. Claim one by commenting.
+
+| Issue | Problem | State |
+|-------|---------|-------|
+| [#55](https://github.com/cno127/o-blockchain/issues/55) | No identity provider on test networks: no user can be verified | ready, testing |
+| [#16](https://github.com/cno127/o-blockchain/issues/16) | The protocol's own payments cannot be put in a block | consensus-critical, waits on a decision |
+| [#19](https://github.com/cno127/o-blockchain/issues/19) | Measurements stored without a signature check | ready |
+| [#6](https://github.com/cno127/o-blockchain/issues/6) | Floating point in the sizing of a mint | consensus-critical, waits on a decision |
+| [#5](https://github.com/cno127/o-blockchain/issues/5) | Monetary state: stored per block (done); its hash in the block (to do) | waits on #6 |
+| [#3](https://github.com/cno127/o-blockchain/issues/3) | Two-node test through a stabilization event | waits on #16 |
+| [#8](https://github.com/cno127/o-blockchain/issues/8) | Multi-currency outputs in the live transaction path | blocked |
+| [#22](https://github.com/cno127/o-blockchain/issues/22) | Money unit: 100 units per O is decided; every display and range check to audit | ready |
+| [#21](https://github.com/cno127/o-blockchain/issues/21) | Currency-exchange commands: one always fails, one serves a fixed table | waits on a decision |
+| [#20](https://github.com/cno127/o-blockchain/issues/20) | Mobile REST API: remaining routes | ready |
+| [#24](https://github.com/cno127/o-blockchain/issues/24) | CI: shorten the list of known failing tests, add a sanitizer job | **good first issue** |
+| [#27](https://github.com/cno127/o-blockchain/issues/27) | Mainnet genesis block not mined (waits until the first users are fixed) | blocked |
+| [#9](https://github.com/cno127/o-blockchain/issues/9) | Stratified, objective-driven measurement invitations | ready |
+| [#10](https://github.com/cno127/o-blockchain/issues/10) | FX-triangle consistency and per-currency conservation tests | **good first issue** |
+| [#11](https://github.com/cno127/o-blockchain/issues/11) | Imputed reference rates for regions that cannot be measured | ready |
+| [#12](https://github.com/cno127/o-blockchain/issues/12) | Monetary simulation: does incentive stabilization hold the peg? | **good first issue, no C++ required** |
+| [#48](https://github.com/cno127/o-blockchain/issues/48) | Basic income: decisions, steps, open points | design |
+| [#52](https://github.com/cno127/o-blockchain/issues/52) | Planetary restoration: decisions, steps, open points | design |
+
+Live list: [open issues](https://github.com/cno127/o-blockchain/issues). The
+wiki page [Open Problems](https://github.com/cno127/o-blockchain/wiki/Open-Problems)
+gives the detail.
 
 ## 🚀 Quick Start
 
 ### Build from Source
 
+The recipe CI runs, on Ubuntu 24.04:
+
 ```bash
-# Clone repository
+sudo apt-get install -y build-essential cmake ninja-build pkgconf python3 \
+    libevent-dev libboost-dev libsqlite3-dev
+
 git clone https://github.com/cno127/o-blockchain.git
 cd o-blockchain
 
-# Build with CMake
-mkdir build && cd build
-cmake ..
-make -j$(nproc)
-
-# Run in regtest mode
-./src/bitcoind -regtest -daemon
-
-# Create wallet
-./src/bitcoin-cli -regtest createwallet "test"
-
-# Generate blocks
-./src/bitcoin-cli -regtest generatetoaddress 101 $(./src/bitcoin-cli -regtest getnewaddress)
-
-# Check O currencies
-./src/bitcoin-cli -regtest listocurrencies
+cmake -B build -G Ninja -DBUILD_GUI=OFF -DWITH_ZMQ=OFF -DWITH_USDT=OFF \
+    -DBUILD_BENCH=OFF -DBUILD_FUZZ_BINARY=OFF -DBUILD_TESTS=ON -DWERROR=OFF
+cmake --build build -j "$(nproc)"
 ```
 
-See [INSTALL.md](INSTALL.md) for platform-specific build instructions.
+Without root, or without system Boost: `contrib/o-testenv/build.sh build`
+builds the libraries from the repository's own `depends/` folder first.
+
+### Run a local test network (regtest)
+
+```bash
+build/bin/bitcoind -regtest -daemon
+build/bin/bitcoin-cli -regtest createwallet test
+build/bin/bitcoin-cli -regtest generatetoaddress 101 "$(build/bin/bitcoin-cli -regtest getnewaddress)"
+
+# The O currencies the node knows
+build/bin/bitcoin-cli -regtest listcurrencies
+
+build/bin/bitcoin-cli -regtest stop
+```
+
+The binaries keep their upstream names (`bitcoind`, `bitcoin-cli`).
+
+### Run the tests
+
+```bash
+ctest --test-dir build -j "$(nproc)"                       # unit tests
+python3 ci/check_unit_test_baseline.py build ci/known_failing_unit_tests.txt
+build/test/functional/test_runner.py feature_o_databases.py feature_o_blockchain_sync.py
+contrib/o-testenv/run_flow_tests.py --build build          # the O flows, with a report
+```
+
+See [INSTALL.md](INSTALL.md) and the wiki
+[Testing Guide](https://github.com/cno127/o-blockchain/wiki/Testing-Guide).
 
 ## 📊 How It Works
 
@@ -132,20 +203,32 @@ See [INSTALL.md](INSTALL.md) for platform-specific build instructions.
    currencies, creating economic pressure back toward the peg. How the mint is
    sized and whether a burn path exists are open design questions
    ([#6](https://github.com/cno127/o-blockchain/issues/6),
-   [#7](https://github.com/cno127/o-blockchain/issues/7)).
+   [#16](https://github.com/cno127/o-blockchain/issues/16)).
 4. **Proof of personhood**: one person = one identity, enforced through
    endorsement-based user verification supporting several methods (government
    ID, video call, document review, biometrics, third-party KYC such as
    BrightID).
-5. **Universal Basic Income** remains a **long-term vision** contingent on the
-   above being proven correct; amounts would be community-governed.
+5. **Universal Basic Income and planetary restoration** are long-term goals
+   that depend on the above being proven correct. Their rules exist as tested
+   arithmetic only (see the wiki pages
+   [Basic Income](https://github.com/cno127/o-blockchain/wiki/Basic-Income-Implementation) and
+   [Planetary Restoration](https://github.com/cno127/o-blockchain/wiki/Planetary-Restoration-Implementation));
+   nothing in the node calls them.
+
+This list is the design. What the code does of it today is in
+[Current Status](#-current-status--open-problems).
 
 ### Technical Stack
 
-- **Base**: Bitcoin Core 27.0 (C++)
+- **Base**: a fork of Bitcoin Core (C++); the binaries keep their upstream names
 - **Consensus**: hybrid PoW / PoB (proof-of-personhood-weighted), under
   active design
-- **Model**: multi-currency UTXO
+- **Model**: multi-currency UTXO by design; on Layer 1 today every amount is
+  still a single-currency amount
+  ([#8](https://github.com/cno127/o-blockchain/issues/8))
+- **Money unit**: 100 units per O (two decimal places), in every O currency
+- **Layer 2**: a prototype of one shared account-based payment state for all
+  currencies (test credits only)
 - **Identity**: endorsement-based proof of personhood with pluggable
   verification methods (government ID, video call, document review,
   biometrics, third-party KYC incl. BrightID)
@@ -158,8 +241,11 @@ See [INSTALL.md](INSTALL.md) for platform-specific build instructions.
 - **[GitHub Wiki](https://github.com/cno127/o-blockchain/wiki)** — architecture,
   measurement system, transaction types, stabilization, currency coverage,
   testing guide, RPC reference
-- **[Spec-conformance audit (2026-08)](https://github.com/cno127/o-blockchain/blob/ARCH-GlobalPaymentsV1/doc/SPEC_CONFORMANCE_AUDIT_2026-08.md)** —
-  what the code actually does vs. what the spec says, with file:line evidence
+- **[Spec-conformance audit (2026-08)](doc/SPEC_CONFORMANCE_AUDIT_2026-08.md)** —
+  what the code did against what the spec says, with file:line evidence, as of
+  August 2026
+- **[Test environment](contrib/o-testenv/README.md)** — build without root and
+  walk the O flows on a local network
 - **[O article series](https://o.international/articles/)** — the design
   rationale and economic model, including why correctness comes before
   throughput
@@ -216,9 +302,12 @@ is a universal currency exchanging 1:1 with all O currencies while keeping the
 water-price peg through measurement and stabilization.
 
 **Q: What about Universal Basic Income?**
-A: A long-term vision, not a current feature. It would require the consensus
-layer to be proven correct first, plus governance mechanisms that do not exist
-yet. Any amount would be set by community governance.
+A: A long-term goal, not a current feature. The rules of the article series
+(monthly payment in the birth currency, 420 O under 18 and 700 O from 18 as
+constants for now, a balance locked until 18 and released between 18 and 40)
+are written as tested arithmetic. No node code calls it and no coin is
+created: it needs the consensus layer to be proven correct first, and a
+working proof of personhood.
 
 **Q: Is unlimited supply inflationary?**
 A: The design intends value to track water (a constant need) rather than
