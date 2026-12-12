@@ -68,6 +68,9 @@ add_executable(test_bitcoin
   o_brightid_db_tests.cpp
   o_business_db_tests.cpp
   o_measurement_db_tests.cpp
+  o_integration_tests.cpp
+  # Needed by o_integration_tests.cpp. Compiled into the test binary ONLY: it is in no node library.
+  ../validation/o_integration.cpp
   orphanage_tests.cpp
   pcp_tests.cpp
   peerman_tests.cpp

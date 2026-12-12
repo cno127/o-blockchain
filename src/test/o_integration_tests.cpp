@@ -36,7 +36,7 @@ BOOST_AUTO_TEST_CASE(test_transaction_validation_with_user_check) {
     
     // Create transaction input with user's signature
     CMultiCurrencyTxIn txin;
-    txin.prevout = COutPoint(Txid(uint256::ZERO), 0);
+    txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     txin.scriptSig = CScript() << ToByteVector(user_pubkey) << std::vector<unsigned char>(72, 0); // Mock signature
     txin.nSequence = 0xffffffff;
     
@@ -52,7 +52,8 @@ BOOST_AUTO_TEST_CASE(test_transaction_validation_with_user_check) {
     
     // Test with unverified user
     TxValidationState state;
-    CCoinsViewCache coins_view;
+    CCoinsView coins_base;
+    CCoinsViewCache coins_view(&coins_base);
     
     BOOST_CHECK(!integration.ValidateTransactionWithUserCheck(tx, state, coins_view, 100));
     BOOST_CHECK(state.IsInvalid());
@@ -90,7 +91,7 @@ BOOST_AUTO_TEST_CASE(test_user_registration_transaction_processing) {
     
     // Create registration transaction input
     CMultiCurrencyTxIn txin;
-    txin.prevout = COutPoint(Txid(uint256::ZERO), 0);
+    txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     txin.scriptSig = CScript() << ToByteVector(user_pubkey) << std::vector<unsigned char>(72, 0);
     txin.nSequence = 0xffffffff;
     
@@ -152,7 +153,7 @@ BOOST_AUTO_TEST_CASE(test_endorsement_transaction_processing) {
     
     // Create endorsement transaction input
     CMultiCurrencyTxIn txin;
-    txin.prevout = COutPoint(Txid(uint256::ZERO), 0);
+    txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     txin.scriptSig = CScript() << ToByteVector(endorser_pubkey) << std::vector<unsigned char>(72, 0);
     txin.nSequence = 0xffffffff;
     
@@ -199,7 +200,7 @@ BOOST_AUTO_TEST_CASE(test_measurement_transaction_processing) {
     
     // Create measurement transaction input
     CMultiCurrencyTxIn txin;
-    txin.prevout = COutPoint(Txid(uint256::ZERO), 0);
+    txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     txin.scriptSig = CScript() << ToByteVector(user_pubkey) << std::vector<unsigned char>(72, 0);
     txin.nSequence = 0xffffffff;
     
@@ -236,7 +237,7 @@ BOOST_AUTO_TEST_CASE(test_reward_calculation_with_user_verification) {
     unverified_tx.nLockTime = 0;
     
     CMultiCurrencyTxIn txin;
-    txin.prevout = COutPoint(Txid(uint256::ZERO), 0);
+    txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     txin.scriptSig = CScript() << ToByteVector(unverified_pubkey) << std::vector<unsigned char>(72, 0);
     txin.nSequence = 0xffffffff;
     
@@ -272,7 +273,7 @@ BOOST_AUTO_TEST_CASE(test_reward_calculation_with_user_verification) {
     verified_tx.nLockTime = 0;
     
     CMultiCurrencyTxIn verified_txin;
-    verified_txin.prevout = COutPoint(uint256::ZERO, 0);
+    verified_txin.prevout = COutPoint(Txid::FromUint256(uint256::ZERO), 0);
     verified_txin.scriptSig = CScript() << ToByteVector(verified_pubkey) << std::vector<unsigned char>(72, 0);
     verified_txin.nSequence = 0xffffffff;
     
@@ -389,7 +390,7 @@ BOOST_AUTO_TEST_CASE(test_integration_parameters) {
     OBlockchainIntegration integration(nullptr, &user_consensus);
     
     // Test default parameters
-    OBlockchainIntegration::IntegrationParams params = integration.GetIntegrationParams();
+    auto params = integration.GetIntegrationParams();
     BOOST_CHECK(params.require_user_verification == true);
     BOOST_CHECK(params.allow_pending_users == false);
     BOOST_CHECK(params.validate_measurements == true);
@@ -405,7 +406,7 @@ BOOST_AUTO_TEST_CASE(test_integration_parameters) {
     
     integration.SetIntegrationParams(params);
     
-    OBlockchainIntegration::IntegrationParams updated_params = integration.GetIntegrationParams();
+    auto updated_params = integration.GetIntegrationParams();
     BOOST_CHECK(updated_params.require_user_verification == false);
     BOOST_CHECK(updated_params.allow_pending_users == true);
     BOOST_CHECK_CLOSE(updated_params.measurement_reward_multiplier, 1.5, 0.001);
