@@ -71,6 +71,7 @@ add_executable(test_bitcoin
   o_integration_tests.cpp
   # Needed by o_integration_tests.cpp. Compiled into the test binary ONLY: it is in no node library.
   ../validation/o_integration.cpp
+  o_mobile_api_request_tests.cpp
   orphanage_tests.cpp
   pcp_tests.cpp
   peerman_tests.cpp
