@@ -17,7 +17,11 @@
 
 /** Currency Exchange Configuration */
 namespace ExchangeConfig {
+    // Pairs with a fiat currency only. Between two O currencies the rate is
+    // fixed by rule and a proposed rate has no margin (see IsRuleRate).
     static constexpr double MAX_RATE_DEVIATION = 0.01;        // 1% maximum deviation from measured rate
+    // An exchange transaction carries its rate with six decimals.
+    static constexpr int64_t RATE_UNITS = 1000000;
     static constexpr int MIN_CONFIRMATIONS = 1;               // Minimum confirmations for exchange
     static constexpr int64_t MIN_EXCHANGE_AMOUNT = 100;       // 1.00 O minimum exchange amount
     static constexpr int64_t MAX_EXCHANGE_AMOUNT = 100000000; // 1,000,000.00 O maximum exchange amount
@@ -41,6 +45,14 @@ namespace ExchangeConfig {
  * Returns 0 when a price is missing or not positive.
  */
 double WaterPriceParityRate(double from_water_price, double to_water_price);
+
+/** Is `proposed` the rate the rule gives? (decided 12 December 2026: the rate
+ *  between two O currencies is fixed by rule, so there is no margin.)
+ *
+ *  A transaction carries a rate with six decimals, and the rule's rate is a
+ *  division that seldom ends there (1.20 / 1.50 does, 1 / 3 does not). The two
+ *  are the same when they are the same number written with six decimals. */
+bool IsRuleRate(double proposed_rate, double rule_rate);
 
 /** Currency Exchange Transaction Structure */
 struct CurrencyExchange {
@@ -171,7 +183,9 @@ public:
     // ===== Cross-O Currency Exchange Rate Calculation =====
     
     /** Rate between two O currencies: the ratio of their measured water prices
-     *  (WaterPriceParityRate). No value when either water price is not known. */
+     *  (WaterPriceParityRate). No value when either water price is not known.
+     *  A currency whose fiat currency has disappeared exchanges 1:1 with every
+     *  other O currency (decided 12 December 2026). */
     std::optional<double> CalculateOCurrencyExchangeRate(
         const std::string& from_o_currency,
         const std::string& to_o_currency) const;

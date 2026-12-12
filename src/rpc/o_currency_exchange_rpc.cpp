@@ -259,9 +259,11 @@ static RPCHelpMan validateexchangerate()
             result.pushKV("proposed_rate", proposed_rate);
             result.pushKV("measured_rate", measured_rate.value_or(0.0));
             result.pushKV("deviation", deviation);
-            result.pushKV("max_deviation", ExchangeConfig::MAX_RATE_DEVIATION);
+            // Between two O currencies the rate is fixed by rule: no margin.
+            const bool o_pair = g_currency_exchange_manager.IsOCurrency(from_currency) && g_currency_exchange_manager.IsOCurrency(to_currency);
+            result.pushKV("max_deviation", o_pair ? 0.0 : ExchangeConfig::MAX_RATE_DEVIATION);
             result.pushKV("is_valid", is_valid);
-            result.pushKV("status", is_valid ? "Rate is valid" : "Rate deviation too high");
+            result.pushKV("status", is_valid ? "Rate is valid" : (o_pair ? "Not the rate fixed by the rule" : "Rate deviation too high"));
             
             return result;
         },

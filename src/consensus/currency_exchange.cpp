@@ -5,6 +5,7 @@
 
 #include <consensus/currency_exchange.h>
 #include <consensus/amount.h>
+#include <consensus/currency_lifecycle.h>
 #include <consensus/o_amount.h>
 #include <consensus/multicurrency.h>
 #include <measurement/measurement_system.h>
@@ -16,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+
+static bool HasNoFiat(const std::string& o_currency);
 
 // Global instance
 CurrencyExchangeManager g_currency_exchange_manager;
@@ -155,6 +158,16 @@ bool CurrencyExchangeManager::ValidateExchangeRate(
         LogPrintf("O Exchange: No reference rate for %s -> %s\n", 
                   from_currency.c_str(), to_currency.c_str());
         return false;
+    }
+    
+    // Between two O currencies the rate is fixed by rule: no margin.
+    if (both_o) {
+        if (!IsRuleRate(proposed_rate, reference_rate.value())) {
+            LogPrintf("O Exchange: Rate %.6f for %s -> %s is not the rule's rate %.6f\n",
+                      proposed_rate, from_currency.c_str(), to_currency.c_str(), reference_rate.value());
+            return false;
+        }
+        return true;
     }
     
     // Check deviation
@@ -476,6 +489,13 @@ std::optional<double> CurrencyExchangeManager::CalculateOCurrencyExchangeRate(
         return 1.0; // Same currency, 1:1 rate
     }
     
+    // Rule (decided 12 December 2026): once a fiat currency has disappeared
+    // there is no water price in it any more. Its O currency then targets
+    // 1 O for one litre of water and exchanges 1:1 with every other O currency.
+    if (HasNoFiat(from_o_currency) || HasNoFiat(to_o_currency)) {
+        return 1.0;
+    }
+    
     // Rule (decided 12 December 2026): the rate between two O currencies is the
     // ratio of their measured water prices, fixed by that rule. The exchange
     // rate between the two fiat currencies does not enter.
@@ -509,13 +529,30 @@ std::optional<double> CurrencyExchangeManager::ReferenceWaterPrice(const std::st
     return average->value;
 }
 
+bool IsRuleRate(double proposed_rate, double rule_rate) {
+    if (!(proposed_rate > 0.0) || !(rule_rate > 0.0)) return false;
+    return std::llround(proposed_rate * ExchangeConfig::RATE_UNITS) == std::llround(rule_rate * ExchangeConfig::RATE_UNITS);
+}
+
+/** Has the fiat currency behind this O currency disappeared? The lifecycle
+ *  record is looked up under the O code and under the fiat code. */
+static bool HasNoFiat(const std::string& o_currency) {
+    if (g_currency_lifecycle_manager.IsOOnlyCurrency(o_currency)) return true;
+    return o_currency.length() == 4 && g_currency_lifecycle_manager.IsOOnlyCurrency(o_currency.substr(1));
+}
+
 double WaterPriceParityRate(double from_water_price, double to_water_price) {
     if (!(from_water_price > 0.0) || !(to_water_price > 0.0)) return 0.0;
     return to_water_price / from_water_price;
 }
 
 bool CurrencyExchangeManager::IsOCurrency(const std::string& currency) const {
-    return currency.length() > 1 && currency[0] == 'O' && std::isupper(currency[1]);
+    // "O" + a three-letter currency code. A fiat code that happens to start
+    // with O (OMR, the Omani rial) is not an O currency; OOMR is.
+    return currency.length() == 4 && currency[0] == 'O' &&
+           std::isupper(static_cast<unsigned char>(currency[1])) &&
+           std::isupper(static_cast<unsigned char>(currency[2])) &&
+           std::isupper(static_cast<unsigned char>(currency[3]));
 }
 
 std::string CurrencyExchangeManager::GetCorrespondingFiatCurrency(const std::string& o_currency) const {

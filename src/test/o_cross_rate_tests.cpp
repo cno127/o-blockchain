@@ -15,10 +15,15 @@
 // Before this rule the code went through a table of fiat exchange rates
 // written in the source (14 pairs), so most pairs had no rate at all.
 //
-// Not covered here: a currency whose fiat has disappeared has no water price
-// in that fiat, so it has no rate; what its rate should be is not decided.
+// A proposed rate has no margin: the rate is fixed by the rule.
+//
+// A currency whose fiat currency has disappeared has no water price in that
+// fiat any more. Rule (decided 12 December 2026): it exchanges 1:1 with every
+// other O currency.
 
+#include <consensus/currency_disappearance_handling.h>
 #include <consensus/currency_exchange.h>
+#include <consensus/currency_lifecycle.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
 #include <test/util/setup_common.h>
@@ -157,10 +162,83 @@ BOOST_FIXTURE_TEST_CASE(a_proposed_rate_is_judged_against_the_rule, OCrossRateSe
     AddWater("MXN", 1500);
     auto& manager{g_currency_exchange_manager};
     BOOST_CHECK(manager.ValidateExchangeRate("OUSD", "OMXN", 10.0));
-    BOOST_CHECK(manager.ValidateExchangeRate("OUSD", "OMXN", 10.05));  // inside the 1% margin
-    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 10.2));  // outside it
+    // Fixed by rule: no margin.
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 10.05));     // half a percent off
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 9.95));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 10.000001)); // the smallest step a transaction can carry
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 9.999999));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 10.2));
+    BOOST_CHECK(manager.ValidateExchangeRate("OMXN", "OUSD", 0.1));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OMXN", "OUSD", 0.100001));
     BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OMXN", 1.75));  // a rate through the fiat market
     BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OINR", 50.0));  // no water price for INR
+}
+
+// A rate that does not end after six decimals: the one a transaction can
+// carry is the rule's rate written with six decimals.
+BOOST_FIXTURE_TEST_CASE(the_rule_rate_as_a_transaction_carries_it, OCrossRateSetup)
+{
+    AddWater("USD", 150);
+    AddWater("EUR", 50); // 0.50 / 1.50 = 0.3333...
+    auto& manager{g_currency_exchange_manager};
+    BOOST_CHECK(manager.ValidateExchangeRate("OUSD", "OEUR", 333333 / 1000000.0));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OEUR", 333334 / 1000000.0));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OUSD", "OEUR", 333332 / 1000000.0));
+    BOOST_CHECK(manager.ValidateExchangeRate("OEUR", "OUSD", 3.0));
+
+    BOOST_CHECK(IsRuleRate(0.8, 1.20 / 1.50));
+    BOOST_CHECK(IsRuleRate(110.0, 165.0 / 1.50));
+    BOOST_CHECK(!IsRuleRate(0.0, 0.0));
+    BOOST_CHECK(!IsRuleRate(-1.0, -1.0));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_currency_without_fiat_exchanges_one_for_one, OCrossRateSetup)
+{
+    AddWater("USD", 150);
+    AddWater("MXN", 1500);
+    BOOST_REQUIRE(Near(Rate("OUSD", "OMXN").value(), 10.0));
+    // Before its fiat disappears, OZZB has no water price: no rate.
+    BOOST_CHECK(!Rate("OZZB", "OUSD").has_value());
+
+    g_currency_lifecycle_manager.ConvertToOOnly("OZZB", "its fiat currency disappeared", /*height=*/100);
+    BOOST_REQUIRE(Rate("OZZB", "OUSD").has_value());
+    BOOST_CHECK_EQUAL(Rate("OZZB", "OUSD").value(), 1.0);
+    BOOST_CHECK_EQUAL(Rate("OUSD", "OZZB").value(), 1.0);
+    BOOST_CHECK_EQUAL(Rate("OZZB", "OMXN").value(), 1.0);
+    BOOST_CHECK_EQUAL(Rate("OZZB", "OINR").value(), 1.0); // even with a currency nobody measured yet
+    // The other pairs keep the ratio of water prices.
+    BOOST_CHECK(Near(Rate("OUSD", "OMXN").value(), 10.0));
+
+    auto& manager{g_currency_exchange_manager};
+    BOOST_CHECK(manager.ValidateExchangeRate("OZZB", "OUSD", 1.0));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OZZB", "OUSD", 1.005));
+    BOOST_CHECK(!manager.ValidateExchangeRate("OZZB", "OUSD", 0.666667)); // what the old water prices would give
+
+    // The record may be kept under the fiat code.
+    g_currency_lifecycle_manager.ConvertToOOnly("ZZC", "its fiat currency disappeared", /*height=*/100);
+    BOOST_CHECK_EQUAL(Rate("OZZC", "OUSD").value(), 1.0);
+
+    // The fallback table gives the same answer, and no 1:1 against a fiat currency.
+    auto& handler{g_currency_disappearance_handler};
+    BOOST_CHECK_EQUAL(handler.CalculateFallbackExchangeRate("OZZB", "OUSD").value(), 1.0);
+    BOOST_CHECK_EQUAL(handler.CalculateFallbackExchangeRate("OUSD", "OZZB").value(), 1.0);
+    const auto against_fiat{handler.CalculateFallbackExchangeRate("OZZB", "USD")};
+    BOOST_CHECK(!against_fiat.has_value()); // no rule gives a rate against a fiat currency
+
+    g_currency_lifecycle_manager.ClearAllData();
+    BOOST_CHECK(!Rate("OZZB", "OUSD").has_value());
+}
+
+BOOST_AUTO_TEST_CASE(a_fiat_code_starting_with_o_is_not_an_o_currency)
+{
+    const auto& manager{g_currency_exchange_manager};
+    BOOST_CHECK(manager.IsOCurrency("OUSD"));
+    BOOST_CHECK(manager.IsOCurrency("OOMR"));  // the O currency of the Omani rial
+    BOOST_CHECK(!manager.IsOCurrency("OMR"));  // the Omani rial itself
+    BOOST_CHECK(!manager.IsOCurrency("USD"));
+    BOOST_CHECK(!manager.IsOCurrency("O"));
+    BOOST_CHECK(!manager.IsOCurrency("Ousd"));
+    BOOST_CHECK(!manager.IsOCurrency("OUSDX"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
