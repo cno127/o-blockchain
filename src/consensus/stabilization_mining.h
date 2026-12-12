@@ -229,9 +229,6 @@ extern StabilizationMining g_stabilization_mining;
 /** Check if block should trigger stabilization mining */
 bool ShouldTriggerStabilization(const CBlock& block, int height);
 
-/** Validate stabilization transactions in block */
-bool ValidateStabilizationTransactions(const CBlock& block, int height);
-
 /** Calculate expected stabilization amount for block */
 CAmount CalculateExpectedStabilization(const CBlock& block, int height);
 
