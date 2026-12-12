@@ -430,7 +430,7 @@ static RPCHelpMan getcrossocurrencyrate()
 {
     return RPCHelpMan{
         "getcrossocurrencyrate",
-        "Calculate exchange rate between two O currencies via fiat currency bridge.\n",
+        "Rate between two O currencies: the ratio of their measured water prices (1 from = to_water_price / from_water_price to). No fiat exchange rate is used.\n",
         {
             {"from_o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source O currency code (e.g., 'OUSD')"},
             {"to_o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target O currency code (e.g., 'OEUR')"},
@@ -442,7 +442,7 @@ static RPCHelpMan getcrossocurrencyrate()
                 {RPCResult::Type::STR, "to_currency", "Target O currency"},
                 {RPCResult::Type::NUM, "exchange_rate", /*optional=*/false, "Calculated exchange rate, or null when it cannot be calculated", {}, /*skip_type_check=*/true},
                 {RPCResult::Type::STR, "calculation_method", /*optional=*/true, "Method used for calculation (only with a rate)"},
-                {RPCResult::Type::OBJ, "components", /*optional=*/true, "Fiat currencies the rate was calculated through (only with a rate)", {
+                {RPCResult::Type::OBJ, "components", /*optional=*/true, "Fiat currencies whose water prices were used (only with a rate)", {
                     {RPCResult::Type::STR, "from_fiat", "Source fiat currency"},
                     {RPCResult::Type::STR, "to_fiat", "Target fiat currency"},
                 }},
@@ -466,7 +466,7 @@ static RPCHelpMan getcrossocurrencyrate()
             
             if (rate.has_value()) {
                 result.pushKV("exchange_rate", rate.value());
-                result.pushKV("calculation_method", "Cross-O currency via fiat bridge");
+                result.pushKV("calculation_method", "Ratio of measured water prices");
                 
                 // Add calculation components
                 UniValue components(UniValue::VOBJ);
@@ -478,7 +478,7 @@ static RPCHelpMan getcrossocurrencyrate()
                 result.pushKV("components", components);
             } else {
                 result.pushKV("exchange_rate", UniValue::VNULL);
-                result.pushKV("error", "Unable to calculate cross-O currency exchange rate");
+                result.pushKV("error", "No rate: the water price of one of the two currencies is not measured");
             }
             
             return result;

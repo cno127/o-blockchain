@@ -144,14 +144,15 @@ bool CurrencyExchangeManager::ValidateExchangeRate(
         return false;
     }
     
-    // Get measured rate from measurement system
-    // The measurement system already guarantees quality through its invitation system
-    // and Gaussian filtering, so we trust its average calculation
-    auto measured_rate = OMeasurement::g_measurement_system.GetAverageExchangeRate(
-        from_currency, to_currency, 7); // Last 7 days
+    // The reference: between two O currencies, the rate fixed by the rule
+    // (ratio of water prices); otherwise the measured rate of the last 7 days.
+    const bool both_o = IsOCurrency(from_currency) && IsOCurrency(to_currency);
+    const auto reference_rate = both_o
+        ? CalculateOCurrencyExchangeRate(from_currency, to_currency)
+        : OMeasurement::g_measurement_system.GetAverageExchangeRate(from_currency, to_currency, 7);
     
-    if (!measured_rate.has_value()) {
-        LogPrintf("O Exchange: No measured rate for %s -> %s (measurement system has no data)\n", 
+    if (!reference_rate.has_value()) {
+        LogPrintf("O Exchange: No reference rate for %s -> %s\n", 
                   from_currency.c_str(), to_currency.c_str());
         return false;
     }
@@ -475,88 +476,42 @@ std::optional<double> CurrencyExchangeManager::CalculateOCurrencyExchangeRate(
         return 1.0; // Same currency, 1:1 rate
     }
     
-    // Get corresponding fiat currencies
-    std::string from_fiat = GetCorrespondingFiatCurrency(from_o_currency);
-    std::string to_fiat = GetCorrespondingFiatCurrency(to_o_currency);
+    // Rule (decided 12 December 2026): the rate between two O currencies is the
+    // ratio of their measured water prices, fixed by that rule. The exchange
+    // rate between the two fiat currencies does not enter.
+    const std::string from_fiat = GetCorrespondingFiatCurrency(from_o_currency);
+    const std::string to_fiat = GetCorrespondingFiatCurrency(to_o_currency);
+    const auto from_water_price = ReferenceWaterPrice(from_fiat);
+    const auto to_water_price = ReferenceWaterPrice(to_fiat);
     
-    // Get O currency to fiat rates (should be 1:1 if stable)
-    auto from_o_to_fiat_rate = GetCurrentExchangeRate(from_o_currency, from_fiat);
-    auto to_o_to_fiat_rate = GetCurrentExchangeRate(to_o_currency, to_fiat);
-    
-    if (!from_o_to_fiat_rate.has_value() || !to_o_to_fiat_rate.has_value()) {
-        LogPrintf("O Exchange: Missing O currency to fiat rates for cross-O calculation\n");
+    if (!from_water_price.has_value() || !to_water_price.has_value()) {
+        LogPrintf("O Exchange: No rate %s/%s, water price missing for %s\n",
+                  from_o_currency.c_str(), to_o_currency.c_str(),
+                  from_water_price.has_value() ? to_fiat.c_str() : from_fiat.c_str());
         return std::nullopt;
     }
     
-    // Get fiat exchange rate
-    auto fiat_exchange_rate = GetFiatExchangeRate(from_fiat, to_fiat);
-    if (!fiat_exchange_rate.has_value()) {
-        LogPrintf("O Exchange: Missing fiat exchange rate %s/%s\n", 
-                  from_fiat.c_str(), to_fiat.c_str());
-        return std::nullopt;
-    }
+    const double cross_o_rate = WaterPriceParityRate(from_water_price.value(), to_water_price.value());
     
-    // Calculate: OUSD/OEUR = (OUSD/USD) * (USD/EUR) / (OEUR/EUR)
-    double cross_o_rate = from_o_to_fiat_rate.value() * fiat_exchange_rate.value() / to_o_to_fiat_rate.value();
-    
-    LogPrintf("O Exchange: Cross-O rate %s/%s = %.6f "
-              "(via %s:%.4f * %s/%s:%.4f / %s:%.4f)\n",
+    LogPrintf("O Exchange: Cross-O rate %s/%s = %.6f (water %s:%.4f, %s:%.4f)\n",
               from_o_currency.c_str(), to_o_currency.c_str(), cross_o_rate,
-              from_o_currency.c_str(), from_o_to_fiat_rate.value(),
-              from_fiat.c_str(), to_fiat.c_str(), fiat_exchange_rate.value(),
-              to_o_currency.c_str(), to_o_to_fiat_rate.value());
+              from_fiat.c_str(), from_water_price.value(), to_fiat.c_str(), to_water_price.value());
     
     return cross_o_rate;
 }
 
-std::optional<double> CurrencyExchangeManager::GetFiatExchangeRate(
-    const std::string& from_fiat,
-    const std::string& to_fiat) const {
-    
-    if (from_fiat == to_fiat) {
-        return 1.0;
+std::optional<double> CurrencyExchangeManager::ReferenceWaterPrice(const std::string& fiat_currency) const {
+    const auto average = OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidence(
+        fiat_currency, ExchangeConfig::REFERENCE_WATER_PRICE_DAYS);
+    if (!average.has_value() || !average->is_statistically_significant || !(average->value > 0.0)) {
+        return std::nullopt;
     }
-    
-    // Try to get from external sources (this would be implemented with real API calls)
-    // For now, return a placeholder that would come from external financial APIs
-    
-    LogPrintf("O Exchange: Getting fiat exchange rate %s/%s from external sources\n",
-              from_fiat.c_str(), to_fiat.c_str());
-    
-    // TODO: Implement actual external API calls to get real fiat exchange rates
-    // This would typically call services like:
-    // - CoinGecko API
-    // - Fixer.io
-    // - ExchangeRate-API
-    // - Central bank APIs
-    
-    // Placeholder implementation
-    std::map<std::string, double> placeholder_rates = {
-        {"USD_EUR", 0.85},
-        {"EUR_USD", 1.18},
-        {"USD_JPY", 110.0},
-        {"JPY_USD", 0.0091},
-        {"USD_GBP", 0.73},
-        {"GBP_USD", 1.37},
-        {"EUR_JPY", 129.4},
-        {"JPY_EUR", 0.0077},
-        {"EUR_GBP", 0.86},
-        {"GBP_EUR", 1.16},
-        {"USD_CAD", 1.25},
-        {"CAD_USD", 0.80},
-        {"USD_AUD", 1.35},
-        {"AUD_USD", 0.74}
-    };
-    
-    std::string rate_key = from_fiat + "_" + to_fiat;
-    auto it = placeholder_rates.find(rate_key);
-    if (it != placeholder_rates.end()) {
-        return it->second;
-    }
-    
-    LogPrintf("O Exchange: No fiat exchange rate available for %s/%s\n",
-              from_fiat.c_str(), to_fiat.c_str());
-    return std::nullopt;
+    return average->value;
+}
+
+double WaterPriceParityRate(double from_water_price, double to_water_price) {
+    if (!(from_water_price > 0.0) || !(to_water_price > 0.0)) return 0.0;
+    return to_water_price / from_water_price;
 }
 
 bool CurrencyExchangeManager::IsOCurrency(const std::string& currency) const {
