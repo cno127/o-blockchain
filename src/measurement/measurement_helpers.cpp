@@ -299,7 +299,7 @@ std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWith
     
     std::vector<double> prices;
     for (const auto& m : measurements) {
-        prices.push_back(static_cast<double>(m.price));
+        prices.push_back(WaterPriceToFiat(m.price));
     }
     
     double avg = CalculateGaussianAverage(prices);
@@ -436,7 +436,7 @@ double MeasurementSystem::CalculateVolatility(MeasurementType type, const std::s
         std::vector<WaterPriceMeasurement> measurements = GetWaterPricesInRange(currency, start_time, current_time);
         for (const auto& m : measurements) {
             if (m.is_validated) {
-                values.push_back(static_cast<double>(m.price) / 100.0);
+                values.push_back(WaterPriceToFiat(m.price));
             }
         }
     } else if (type == MeasurementType::EXCHANGE_RATE || type == MeasurementType::EXCHANGE_RATE_OFFLINE_VALIDATION) {
@@ -852,7 +852,7 @@ std::optional<double> MeasurementSystem::GetDailyAverageWaterPriceInternal(const
     std::vector<double> prices;
     for (const auto& m : measurements) {
         if (m.is_validated) {
-            prices.push_back(static_cast<double>(m.price) / 100.0); // Convert from cents
+            prices.push_back(WaterPriceToFiat(m.price));
         }
     }
     
@@ -925,7 +925,7 @@ double MeasurementSystem::CalculateDailyStandardDeviation(const std::string& cur
     std::vector<double> prices;
     for (const auto& m : measurements) {
         if (m.is_validated) {
-            prices.push_back(static_cast<double>(m.price) / 100.0);
+            prices.push_back(WaterPriceToFiat(m.price));
         }
     }
     
@@ -1690,7 +1690,7 @@ void MeasurementSystem::ProcessOOnlyCurrencyMeasurement(const std::string& curre
     WaterPriceMeasurement measurement;
     measurement.measurement_id = GetRandHash();
     measurement.currency_code = currency;
-    measurement.price = static_cast<int64_t>(water_price_in_o_coin * 100); // Convert to cents (2 decimals)
+    measurement.price = WaterPriceFromFiat(water_price_in_o_coin);
     measurement.location = "O_ONLY_MEASUREMENT";
     measurement.timestamp = GetTime();
     measurement.block_height = height;
@@ -1818,7 +1818,7 @@ AutomatedValidationInfo MeasurementSystem::PerformAutomatedValidation(const Wate
     // 1. Validate Gaussian range
     double deviation;
     if (!ValidateGaussianRange(MeasurementType::WATER_PRICE, measurement.currency_code, 
-                              static_cast<double>(measurement.price) / 100.0, deviation)) {
+                              WaterPriceToFiat(measurement.price), deviation)) {
         validation.result = AutomatedValidationResult::FAILED_GAUSSIAN;
         validation.failure_reason = "Value outside acceptable Gaussian range";
         validation.gaussian_deviation = deviation;
