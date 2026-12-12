@@ -5,6 +5,7 @@
 #include <consensus/o_tx_validation.h>
 
 #include <chain.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/identity_provider_registry.h>
 #include <hash.h>
@@ -156,6 +157,7 @@ bool ProcessUserVerification(
     
     // Store in database
     if (g_brightid_db) {
+        OJournalUser(user_key);
         if (!g_brightid_db->WriteUser(user_key, user)) {
             LogPrintf("O Validation: Failed to write user to database\n");
             return false;
@@ -234,6 +236,7 @@ bool ProcessWaterPriceMeasurement(
             OMeasurement::MeasurementSource::USER_OFFLINE;
         // auto_validation will be default-initialized
         
+        OJournalWaterPrice(measurement.measurement_id);
         if (!OMeasurement::g_measurement_db->WriteWaterPrice(measurement.measurement_id, measurement)) {
             LogPrintf("O Validation: Failed to write water price to database\n");
             return false;
@@ -294,6 +297,7 @@ bool ProcessExchangeRateMeasurement(
         measurement.source = OMeasurement::MeasurementSource::USER_ONLINE;
         // auto_validation will be default-initialized
         
+        OJournalExchangeRate(measurement.measurement_id);
         if (!OMeasurement::g_measurement_db->WriteExchangeRate(measurement.measurement_id, measurement)) {
             LogPrintf("O Validation: Failed to write exchange rate to database\n");
             return false;
@@ -511,6 +515,7 @@ bool ProcessMeasurementValidation(
         }
         
         // Store updated measurement
+        OJournalWaterPrice(data.measurement_id);
         validation_stored = OMeasurement::g_measurement_db->WriteWaterPrice(data.measurement_id, measurement.value());
         
         LogPrintf("O Validation: Water price validation stored: %s by %s (total validators: %d)\n",
@@ -544,6 +549,7 @@ bool ProcessMeasurementValidation(
         }
         
         // Store updated measurement
+        OJournalExchangeRate(data.measurement_id);
         validation_stored = OMeasurement::g_measurement_db->WriteExchangeRate(data.measurement_id, measurement.value());
         
         LogPrintf("O Validation: Exchange rate validation stored: %s by %s (total validators: %d)\n",
@@ -621,6 +627,7 @@ bool ProcessMeasurementInvite(
     invite.block_height = data.block_height;
     
     // Store invitation
+    OJournalInvite(data.invite_id);
     if (!OMeasurement::g_measurement_db->WriteInvite(data.invite_id, invite)) {
         LogPrintf("O Validation: Failed to write invitation to database\n");
         return false;

@@ -5,16 +5,21 @@
 #include <consensus/stabilization_mining.h>
 #include <consensus/currency_lifecycle.h>
 #include <consensus/currency_disappearance_handling.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/o_brightid_db.h>
 #include <measurement/measurement_system.h>
 #include <addresstype.h>
 #include <hash.h>
 #include <logging.h>
 #include <random.h>
+#include <streams.h>
 #include <util/strencodings.h>
 #include <util/time.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <exception>
+#include <span>
 
 namespace OConsensus {
 
@@ -26,6 +31,9 @@ bool StabilizationMining::IsCurrencyStable(const std::string& currency) const {
 void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
                                                 double expected_price, double observed_price,
                                                 double exchange_rate, int height) {
+    // Issue #5: note the earlier value in the journal of the block being
+    // connected (nothing is noted outside a block), then change, then store.
+    OJournalCurrencyStatus(currency);
     auto& info = m_currency_status[currency];
     info.currency_code = currency;
     info.expected_water_price = expected_price;
@@ -48,6 +56,48 @@ void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
         info.status = StabilityStatus::STABLE;
         info.unstable_since_height = 0;
     }
+    StoreStabilityStatus(currency);
+}
+
+bool StabilizationMining::StoreStabilityStatus(const std::string& currency) const {
+    if (!g_brightid_db) return false;
+    const auto it = m_currency_status.find(currency);
+    if (it == m_currency_status.end()) return g_brightid_db->EraseCurrencyStatus(currency);
+    DataStream ss{};
+    ss << it->second;
+    std::vector<unsigned char> bytes(ss.size());
+    if (!bytes.empty()) std::memcpy(bytes.data(), ss.data(), ss.size());
+    if (!g_brightid_db->WriteCurrencyStatus(currency, bytes)) {
+        LogPrintf("O Stabilization: failed to store the state of %s\n", currency);
+        return false;
+    }
+    return true;
+}
+
+int StabilizationMining::LoadFromDisk() {
+    if (!g_brightid_db) return -1;
+    m_currency_status.clear();
+    for (const auto& [currency, bytes] : g_brightid_db->ListCurrencyStatus()) {
+        try {
+            DataStream ss{std::span<const unsigned char>{bytes}};
+            CurrencyStabilityInfo info;
+            ss >> info;
+            m_currency_status[currency] = info;
+        } catch (const std::exception& e) {
+            LogPrintf("O Stabilization: cannot read the stored state of %s: %s\n", currency, e.what());
+        }
+    }
+    return static_cast<int>(m_currency_status.size());
+}
+
+bool StabilizationMining::RestoreStabilityStatus(const std::string& currency,
+                                                 const std::optional<CurrencyStabilityInfo>& earlier) {
+    if (earlier.has_value()) {
+        m_currency_status[currency] = *earlier;
+    } else {
+        m_currency_status.erase(currency);
+    }
+    return StoreStabilityStatus(currency);
 }
 
 std::optional<CurrencyStabilityInfo> StabilizationMining::GetStabilityStatus(
@@ -80,10 +130,12 @@ bool StabilizationMining::IsCurrencyInactive(const std::string& currency, int he
 }
 
 void StabilizationMining::MarkCurrencyInactive(const std::string& currency, int height) {
+    OJournalCurrencyStatus(currency);
     auto& info = m_currency_status[currency];
     info.currency_code = currency;
     info.status = StabilityStatus::INACTIVE;
     info.last_check_height = height;
+    StoreStabilityStatus(currency);
     LogPrintf("O Stabilization: Currency %s marked as INACTIVE\n", currency);
 }
 

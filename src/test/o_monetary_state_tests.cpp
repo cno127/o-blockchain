@@ -1,0 +1,291 @@
+// Copyright (c) 2026 The O Blockchain Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+//
+// Tests for issue #5, step A: the stability state of each currency is stored,
+// changes only when a block joins the active chain, and is put back when the
+// block is removed.
+//
+// The measurements are placed in the measurement database by the test (a
+// measurement carried by a transaction needs an identity provider's signature,
+// which no test can produce today). The blocks are real regtest blocks.
+
+#include <chain.h>
+#include <chainparams.h>
+#include <consensus/o_block_undo.h>
+#include <consensus/o_brightid_db.h>
+#include <consensus/stabilization_mining.h>
+#include <consensus/validation.h>
+#include <measurement/measurement_system.h>
+#include <measurement/o_measurement_db.h>
+#include <node/miner.h>
+#include <pow.h>
+#include <primitives/block.h>
+#include <script/script.h>
+#include <streams.h>
+#include <test/util/setup_common.h>
+#include <uint256.h>
+#include <util/strencodings.h>
+#include <util/time.h>
+#include <validation.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+
+namespace {
+
+using OConsensus::g_stabilization_mining;
+
+struct OMonetaryStateSetup : public RegTestingSetup {
+    std::unique_ptr<OConsensus::CIdentityUserDB> m_previous_identity_db;
+    std::unique_ptr<OMeasurement::CMeasurementDB> m_previous_measurement_db;
+    uint8_t m_next_id{1};
+
+    OMonetaryStateSetup()
+    {
+        m_previous_identity_db = std::move(OConsensus::g_brightid_db);
+        m_previous_measurement_db = std::move(OMeasurement::g_measurement_db);
+        OConsensus::g_brightid_db = std::make_unique<OConsensus::CIdentityUserDB>(1 << 20, /*memory_only=*/true, /*wipe_data=*/false);
+        OMeasurement::g_measurement_db = std::make_unique<OMeasurement::CMeasurementDB>(1 << 20, /*memory_only=*/true, /*wipe_data=*/false);
+        g_stabilization_mining.ClearMemoryForTest();
+        for (int i = 0; i < 3; ++i) BOOST_REQUIRE(Submit(NewBlock()));
+        BOOST_REQUIRE_EQUAL(Height(), 3);
+        BOOST_REQUIRE(State().empty());
+    }
+
+    ~OMonetaryStateSetup()
+    {
+        SetMockTime(0);
+        g_stabilization_mining.ClearMemoryForTest();
+        OConsensus::g_brightid_db = std::move(m_previous_identity_db);
+        OMeasurement::g_measurement_db = std::move(m_previous_measurement_db);
+    }
+
+    int Height() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveHeight()); }
+    int64_t TipTime() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockTime()); }
+
+    //! The state held in memory, as bytes.
+    std::string State() const
+    {
+        const std::map<std::string, OConsensus::CurrencyStabilityInfo> all{g_stabilization_mining.GetAllStabilityStatus()};
+        if (all.empty()) return "";
+        DataStream ss{};
+        ss << all;
+        return HexStr(ss);
+    }
+
+    //! The state held in the database, as bytes.
+    std::string Stored() const
+    {
+        std::string out;
+        for (const auto& [currency, bytes] : OConsensus::g_brightid_db->ListCurrencyStatus()) out += currency + "=" + HexStr(bytes) + ";";
+        return out;
+    }
+
+    //! Five water prices in USD and five OUSD -> USD rates, all dated `when`.
+    void AddMeasurements(int64_t water_price, double rate, int64_t when)
+    {
+        for (int i = 0; i < 5; ++i) {
+            OMeasurement::WaterPriceMeasurement w;
+            w.measurement_id = uint256{m_next_id++};
+            w.currency_code = "USD";
+            w.price = water_price;
+            w.price_per_liter = water_price;
+            w.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
+            OMeasurement::ExchangeRateMeasurement e;
+            e.measurement_id = uint256{m_next_id++};
+            e.from_currency = "OUSD";
+            e.to_currency = "USD";
+            e.exchange_rate = rate;
+            e.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
+        }
+    }
+
+    //! A block on the tip. block_time != 0 replaces the time the assembler chose;
+    //! coinbase_extra > 0 makes the coinbase pay too much (the block is refused).
+    std::shared_ptr<CBlock> NewBlock(int64_t block_time = 0, CAmount coinbase_extra = 0)
+    {
+        node::BlockAssembler::Options options;
+        options.coinbase_output_script = CScript() << OP_TRUE;
+        auto block = std::make_shared<CBlock>(
+            node::BlockAssembler{m_node.chainman->ActiveChainstate(), m_node.mempool.get(), options}.CreateNewBlock()->block);
+        if (block_time != 0) block->nTime = static_cast<uint32_t>(block_time);
+        if (coinbase_extra > 0) {
+            CMutableTransaction coinbase{*block->vtx[0]};
+            coinbase.vout[0].nValue += coinbase_extra;
+            block->vtx[0] = MakeTransactionRef(std::move(coinbase));
+        }
+        node::RegenerateCommitments(*block, *m_node.chainman);
+        while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) ++block->nNonce;
+        return block;
+    }
+
+    //! Hand the block to the node. True if the tip moved to it.
+    bool Submit(const std::shared_ptr<CBlock>& block)
+    {
+        bool new_block{false};
+        m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, &new_block);
+        LOCK(m_node.chainman->GetMutex());
+        return m_node.chainman->ActiveChain().Tip()->GetBlockHash() == block->GetHash();
+    }
+
+    void InvalidateTip()
+    {
+        CBlockIndex* tip{WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip())};
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, tip), state.ToString());
+    }
+};
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(o_monetary_state_tests, OMonetaryStateSetup)
+
+// What is stored is read back bit for bit, including values that have no
+// short decimal form.
+BOOST_AUTO_TEST_CASE(stored_value_is_read_back_exactly)
+{
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0 / 3.0, 0.1 + 0.2, 1e-300, 7);
+    const std::string before{State()};
+    BOOST_REQUIRE(!before.empty());
+    BOOST_CHECK(!Stored().empty());
+    g_stabilization_mining.ClearMemoryForTest();
+    BOOST_CHECK(State().empty());
+    BOOST_CHECK_EQUAL(g_stabilization_mining.LoadFromDisk(), 1);
+    BOOST_CHECK_EQUAL(State(), before);
+    const auto info{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(info.has_value());
+    BOOST_CHECK(info->expected_water_price == 1.0 / 3.0);
+    BOOST_CHECK(info->observed_water_price == 0.1 + 0.2);
+    BOOST_CHECK(info->observed_exchange_rate == 1e-300);
+    BOOST_CHECK_EQUAL(info->last_check_height, 7);
+}
+
+// A block that joins the chain recomputes the state; removing the blocks, one
+// by one, returns to each earlier state and finally to none.
+BOOST_AUTO_TEST_CASE(connect_then_disconnect_returns_to_start)
+{
+    const uint256 identity_start{OConsensus::g_brightid_db->GetStateHash()};
+
+    // Block 4: water at 100, OUSD at 100 = on target.
+    AddMeasurements(100, 100.0, TipTime() - 10);
+    BOOST_CHECK(State().empty()); // measurements alone change nothing
+    const auto block4{NewBlock()};
+    BOOST_REQUIRE(Submit(block4));
+    const auto at4{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(at4.has_value());
+    BOOST_CHECK(at4->IsStable());
+    BOOST_CHECK_EQUAL(at4->last_check_height, 4);
+    const std::string state4{State()};
+    const std::string stored4{Stored()};
+    BOOST_CHECK(!stored4.empty());
+    BOOST_CHECK(OConsensus::g_brightid_db->ReadBlockJournal(block4->GetHash()).has_value());
+
+    // Block 5: five more rates at 200 move the average to 150 = 50% away.
+    AddMeasurements(100, 200.0, TipTime() - 5);
+    BOOST_REQUIRE(Submit(NewBlock()));
+    const auto at5{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(at5.has_value());
+    BOOST_CHECK(at5->IsUnstable());
+    BOOST_CHECK_EQUAL(at5->unstable_since_height, 5);
+    BOOST_CHECK(State() != state4);
+    BOOST_CHECK(Stored() != stored4);
+
+    // Block 6 keeps the currency unstable since block 5.
+    BOOST_REQUIRE(Submit(NewBlock()));
+    const auto at6{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(at6.has_value());
+    BOOST_CHECK_EQUAL(at6->unstable_since_height, 5);
+    BOOST_CHECK_EQUAL(at6->last_check_height, 6);
+
+    InvalidateTip(); // 6
+    InvalidateTip(); // 5
+    BOOST_REQUIRE_EQUAL(Height(), 4);
+    BOOST_CHECK_EQUAL(State(), state4);
+    BOOST_CHECK_EQUAL(Stored(), stored4);
+
+    InvalidateTip(); // 4
+    BOOST_REQUIRE_EQUAL(Height(), 3);
+    BOOST_CHECK(State().empty());
+    BOOST_CHECK(Stored().empty());
+    BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == identity_start); // no journal left either
+}
+
+// A restart (memory lost, database kept) gives the same state.
+BOOST_AUTO_TEST_CASE(restart_keeps_the_state)
+{
+    AddMeasurements(100, 150.0, TipTime() - 10);
+    BOOST_REQUIRE(Submit(NewBlock()));
+    const std::string before{State()};
+    BOOST_REQUIRE(!before.empty());
+    g_stabilization_mining.ClearMemoryForTest();
+    BOOST_REQUIRE(State().empty());
+    BOOST_CHECK_EQUAL(g_stabilization_mining.LoadFromDisk(), 1);
+    BOOST_CHECK_EQUAL(State(), before);
+    // and the block can still be removed after the restart
+    InvalidateTip();
+    BOOST_CHECK(State().empty());
+    BOOST_CHECK(Stored().empty());
+}
+
+// A block that is only tested, and a block that is refused, change nothing.
+BOOST_AUTO_TEST_CASE(tested_or_refused_block_changes_nothing)
+{
+    AddMeasurements(100, 150.0, TipTime() - 10);
+    const uint256 identity_before{OConsensus::g_brightid_db->GetStateHash()};
+    {
+        const auto block{NewBlock()};
+        LOCK(cs_main);
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(TestBlockValidity(state, Params(), m_node.chainman->ActiveChainstate(), *block,
+                                                m_node.chainman->ActiveChain().Tip(), /*fCheckPOW=*/true, /*fCheckMerkleRoot=*/true),
+                              state.ToString());
+    }
+    BOOST_CHECK(State().empty());
+    BOOST_REQUIRE(!Submit(NewBlock(/*block_time=*/0, /*coinbase_extra=*/1000 * COIN)));
+    BOOST_CHECK_EQUAL(Height(), 3);
+    BOOST_CHECK(State().empty());
+    BOOST_CHECK(Stored().empty());
+    BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == identity_before);
+}
+
+// The 7 days are counted back from the block's time, not from the node's
+// clock: a node whose clock is a month ahead computes the same state from the
+// same block, and measurements dated after the block's time are not counted.
+BOOST_AUTO_TEST_CASE(window_ends_at_block_time_not_at_the_clock)
+{
+    const int64_t tip_time{TipTime()};
+    AddMeasurements(100, 150.0, tip_time - 10);
+    SetMockTime(tip_time + 30 * 24 * 60 * 60);
+    // The clock-based average, as the commands compute it, finds nothing now.
+    BOOST_CHECK(!OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidence("USD", 7).has_value());
+    BOOST_REQUIRE(Submit(NewBlock(/*block_time=*/tip_time + 60)));
+    const auto info{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(info.has_value());
+    BOOST_CHECK(info->IsUnstable());
+    const std::string state_a{State()};
+
+    // Rates dated one hour after the next block's time do not move its state...
+    AddMeasurements(100, 100.0, tip_time + 120 + 3600);
+    BOOST_REQUIRE(Submit(NewBlock(/*block_time=*/tip_time + 120)));
+    const auto next{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(next.has_value());
+    BOOST_CHECK(next->observed_exchange_rate == info->observed_exchange_rate);
+    // ...and count once a block's time has passed them.
+    BOOST_REQUIRE(Submit(NewBlock(/*block_time=*/tip_time + 120 + 3601)));
+    const auto later{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(later.has_value());
+    BOOST_CHECK(later->observed_exchange_rate != info->observed_exchange_rate);
+
+    InvalidateTip();
+    InvalidateTip();
+    BOOST_CHECK_EQUAL(State(), state_a);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

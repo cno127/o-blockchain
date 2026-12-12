@@ -23,6 +23,7 @@
 #include <consensus/identity_provider_registry.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_business_db.h>
+#include <consensus/stabilization_mining.h>
 #include <measurement/o_measurement_db.h>
 #include <deploymentstatus.h>
 #include <hash.h>
@@ -1781,6 +1782,8 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         LogPrintf("* Using %.1f MiB for business miner database\n", 
                   business_cache * (1.0 / 1024 / 1024));
         
+        // Issue #5: the currency stability state is stored; read it back.
+        LogPrintf("O Stabilization: %d stored currency states loaded\n", OConsensus::g_stabilization_mining.LoadFromDisk());
         LogPrintf("O Blockchain databases initialized successfully\n");
     } catch (const std::exception& e) {
         return InitError(strprintf(_("Error initializing O Blockchain databases: %s"), e.what()));

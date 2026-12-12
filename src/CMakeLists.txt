@@ -124,6 +124,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   consensus/measurement_readiness.cpp
   consensus/geographic_access_control.cpp
   consensus/brightid_integration.cpp
+  consensus/o_block_undo.cpp
   consensus/o_tx_validation.cpp
   consensus/tx_check.cpp
   consensus/user_consensus.cpp

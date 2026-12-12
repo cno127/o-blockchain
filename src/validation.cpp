@@ -18,6 +18,7 @@
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/stabilization_coins.h>
 #include <consensus/stabilization_consensus.h>
@@ -2720,12 +2721,13 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(m_chainman.time_connect),
              Ticks<MillisecondsDouble>(m_chainman.time_connect) / m_chainman.num_blocks_total);
 
-    // O Blockchain: Process O-specific transactions (user verifications, measurements)
-    if (!OConsensus::ProcessOTransactions(block, pindex)) {
-        LogPrintf("O Blockchain: Failed to process O transactions at height %d\n", pindex->nHeight);
-        // Note: We don't fail the block for O transaction processing errors (non-critical)
-        // Individual O txs may be invalid, but block can still be accepted
-    }
+    // O Blockchain (#15): the O transactions of the block (user verifications,
+    // measurements, invitations) are NOT processed here any more. ConnectBlock
+    // also runs for blocks that are only tested (fJustCheck), for blocks that
+    // are refused further down, and on a scratch view at startup (VerifyDB),
+    // and the O databases are not part of `view`. They are written by
+    // ConnectTip() once the block is part of the active chain, and undone by
+    // DisconnectTip(). See consensus/o_block_undo.h.
 
     // O Blockchain: Check for stabilization mining after processing all transactions
     if (OConsensus::ShouldTriggerStabilization(block, pindex->nHeight)) {
@@ -2748,10 +2750,24 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                   static_cast<int>(stab_txs.size()), pindex->nHeight);
     }
     
-    // O Blockchain: Validate stabilization consensus
+    // O Blockchain: Validate stabilization consensus.
+    // Do NOT return early here (#17): background script checks queued via
+    // `control` (control->Add above) hold raw pointers into `txsdata`, and
+    // `control` is constructed before `txsdata`, so returning before
+    // control->Complete() destroys txsdata while worker threads may still be
+    // reading it — the CVE-2024-52911 use-after-free pattern (fixed upstream
+    // in v29, bitcoin/bitcoin#31112). On failure the validator has already set
+    // `state`; the unified !state.IsValid() reject below runs after Complete(),
+    // exactly like every other failure inside the transaction loop.
     if (!OConsensus::g_stabilization_consensus_validator.ValidateStabilizationTransactions(block, pindex->nHeight, state)) {
-        LogPrintf("O Stabilization: Consensus validation failed at height %d\n", pindex->nHeight);
-        return false;
+        if (state.IsValid()) {
+            // Defensive: uphold the "returned false => state is invalid"
+            // contract even if a future validator path forgets to set state.
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-o-stabilization",
+                          "stabilization consensus validation failed without state");
+        }
+        LogPrintf("O Stabilization: Consensus validation failed at height %d: %s\n",
+                  pindex->nHeight, state.ToString());
     }
 
     CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
@@ -3109,6 +3125,12 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
         }
         bool flushed = view.Flush();
         assert(flushed);
+        // O Blockchain (#15): put back what this block wrote to the identity and
+        // measurement databases. Not done in DisconnectBlock(), which VerifyDB
+        // also calls on a scratch view at every startup.
+        if (!OConsensus::UndoOBlockState(pindexDelete->GetBlockHash())) {
+            LogError("DisconnectTip(): O state of block %s not fully undone\n", pindexDelete->GetBlockHash().ToString());
+        }
     }
     LogDebug(BCLog::BENCH, "- Disconnect block: %.2fms\n",
              Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
@@ -3242,6 +3264,12 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
                  Ticks<MillisecondsDouble>(m_chainman.time_connect_total) / m_chainman.num_blocks_total);
         bool flushed = view.Flush();
         assert(flushed);
+        // O Blockchain (#15): the block is valid and its coins are applied; now,
+        // and only now, write what its O transactions say. As before, a failure
+        // on an individual O transaction does not refuse the block.
+        if (!OConsensus::ApplyOBlockState(blockConnecting, pindexNew)) {
+            LogPrintf("O Blockchain: Failed to process O transactions at height %d\n", pindexNew->nHeight);
+        }
     }
     const auto time_4{SteadyClock::now()};
     m_chainman.time_flush += time_4 - time_3;

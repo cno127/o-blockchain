@@ -1361,7 +1361,8 @@ static RPCHelpMan recalculatecurrencystability()
 {
     return RPCHelpMan{
         "recalculatecurrencystability",
-        "Manually recalculate currency stability status based on current measurement averages.\n",
+        "No longer available: the currency stability status is recomputed when a block joins the chain,\n"
+        "from the measurements of the 7 days that end at the block's time. This command answers an error.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height (default: 100000)"},
         },
@@ -1383,7 +1384,8 @@ static RPCHelpMan recalculatecurrencystability()
             int height = request.params[0].isNull() ? 100000 : request.params[0].getInt<int>();
             
             try {
-                g_measurement_system.RecalculateCurrencyStability(height);
+                throw JSONRPCError(RPC_MISC_ERROR, "recalculatecurrencystability no longer writes the stability status: "
+                                   "it is recomputed when a block joins the chain");
                 
                 UniValue response(UniValue::VOBJ);
                 response.pushKV("success", true);
