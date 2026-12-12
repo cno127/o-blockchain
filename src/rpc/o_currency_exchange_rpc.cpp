@@ -21,7 +21,7 @@ static RPCHelpMan exchangecurrency()
 {
     return RPCHelpMan{
         "exchangecurrency",
-        "\nExchange one O fiat currency for another using blockchain-defined rates.\n",
+        "Exchange one O fiat currency for another using blockchain-defined rates.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source currency code (e.g., 'OUSD')"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target currency code (e.g., 'OEUR')"},
@@ -109,7 +109,7 @@ static RPCHelpMan getexchangerate()
 {
     return RPCHelpMan{
         "getexchangerate",
-        "\nGet current exchange rate between two O fiat currencies.\n",
+        "Get current exchange rate between two O fiat currencies.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source currency code"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target currency code"},
@@ -120,7 +120,6 @@ static RPCHelpMan getexchangerate()
                 {RPCResult::Type::STR, "from_currency", "Source currency"},
                 {RPCResult::Type::STR, "to_currency", "Target currency"},
                 {RPCResult::Type::NUM, "exchange_rate", "Current exchange rate"},
-                {RPCResult::Type::NUM, "last_updated", "Last update timestamp"},
                 {RPCResult::Type::BOOL, "is_valid", "Whether rate is valid"},
                 {RPCResult::Type::NUM, "deviation_threshold", "Maximum allowed deviation"},
             }
@@ -159,7 +158,7 @@ static RPCHelpMan estimateexchange()
 {
     return RPCHelpMan{
         "estimateexchange",
-        "\nEstimate the result of a currency exchange without executing it.\n",
+        "Estimate the result of a currency exchange without executing it.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source currency code"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target currency code"},
@@ -170,8 +169,8 @@ static RPCHelpMan estimateexchange()
             {
                 {RPCResult::Type::STR, "from_currency", "Source currency"},
                 {RPCResult::Type::STR, "to_currency", "Target currency"},
-                {RPCResult::Type::STR_AMOUNT, "from_amount", "Input amount"},
-                {RPCResult::Type::STR_AMOUNT, "to_amount", "Estimated output amount"},
+                {RPCResult::Type::STR, "from_amount", "Input amount, as text"},
+                {RPCResult::Type::STR, "to_amount", "Estimated output amount, as text"},
                 {RPCResult::Type::NUM, "exchange_rate", "Exchange rate used"},
                 {RPCResult::Type::BOOL, "is_valid", "Whether exchange is possible"},
                 {RPCResult::Type::STR, "status", "Status message"},
@@ -216,7 +215,7 @@ static RPCHelpMan validateexchangerate()
 {
     return RPCHelpMan{
         "validateexchangerate",
-        "\nValidate if a proposed exchange rate is within acceptable deviation limits.\n",
+        "Validate if a proposed exchange rate is within acceptable deviation limits.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source currency code"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target currency code"},
@@ -273,7 +272,7 @@ static RPCHelpMan getexchangehistory()
 {
     return RPCHelpMan{
         "getexchangehistory",
-        "\nGet exchange history for a user or time range.\n",
+        "Get exchange history for a user or time range.\n",
         {
             {"user_address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "User address (optional)"},
             {"days", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Number of days to look back (default: 30)"},
@@ -343,14 +342,14 @@ static RPCHelpMan getexchangestatistics()
 {
     return RPCHelpMan{
         "getexchangestatistics",
-        "\nGet currency exchange statistics.\n",
+        "Get currency exchange statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::NUM, "total_exchanges", "Total number of exchanges"},
-                {RPCResult::Type::STR_AMOUNT, "total_volume", "Total exchange volume"},
-                {RPCResult::Type::OBJ, "volume_by_pair", "Volume by currency pair"},
+                {RPCResult::Type::STR, "total_volume", "Total exchange volume, as text"},
+                {RPCResult::Type::OBJ_DYN, "volume_by_pair", "Volume by currency pair", {{RPCResult::Type::STR, "pair", "Volume of that pair, as text"}}},
                 {RPCResult::Type::NUM, "supported_pairs", "Number of supported currency pairs"},
             }
         },
@@ -385,7 +384,7 @@ static RPCHelpMan getsupportedpairs()
 {
     return RPCHelpMan{
         "getsupportedpairs",
-        "\nGet list of supported currency exchange pairs.\n",
+        "Get list of supported currency exchange pairs.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -431,7 +430,7 @@ static RPCHelpMan getcrossocurrencyrate()
 {
     return RPCHelpMan{
         "getcrossocurrencyrate",
-        "\nCalculate exchange rate between two O currencies via fiat currency bridge.\n",
+        "Calculate exchange rate between two O currencies via fiat currency bridge.\n",
         {
             {"from_o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Source O currency code (e.g., 'OUSD')"},
             {"to_o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Target O currency code (e.g., 'OEUR')"},
@@ -441,17 +440,13 @@ static RPCHelpMan getcrossocurrencyrate()
             {
                 {RPCResult::Type::STR, "from_currency", "Source O currency"},
                 {RPCResult::Type::STR, "to_currency", "Target O currency"},
-                {RPCResult::Type::NUM, "exchange_rate", "Calculated exchange rate"},
-                {RPCResult::Type::STR, "calculation_method", "Method used for calculation"},
-                {RPCResult::Type::OBJ, "components", "Rate components used in calculation",
-                    {
-                        {RPCResult::Type::NUM, "from_o_to_fiat_rate", "O currency to fiat rate"},
-                        {RPCResult::Type::NUM, "fiat_exchange_rate", "Fiat currency exchange rate"},
-                        {RPCResult::Type::NUM, "to_o_to_fiat_rate", "Target O currency to fiat rate"},
-                        {RPCResult::Type::STR, "from_fiat", "Source fiat currency"},
-                        {RPCResult::Type::STR, "to_fiat", "Target fiat currency"},
-                    }
-                },
+                {RPCResult::Type::NUM, "exchange_rate", /*optional=*/false, "Calculated exchange rate, or null when it cannot be calculated", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::STR, "calculation_method", /*optional=*/true, "Method used for calculation (only with a rate)"},
+                {RPCResult::Type::OBJ, "components", /*optional=*/true, "Fiat currencies the rate was calculated through (only with a rate)", {
+                    {RPCResult::Type::STR, "from_fiat", "Source fiat currency"},
+                    {RPCResult::Type::STR, "to_fiat", "Target fiat currency"},
+                }},
+                {RPCResult::Type::STR, "error", /*optional=*/true, "Why no value is given (only when there is none)"},
             }
         },
         RPCExamples{

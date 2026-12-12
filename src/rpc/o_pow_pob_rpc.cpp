@@ -21,7 +21,7 @@ static RPCHelpMan getbusinessratio()
 {
     return RPCHelpMan{
         "getbusinessratio",
-        "\nGet the current business miner participation ratio.\n",
+        "Get the current business miner participation ratio.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Default{-1}, "Block height (default: current tip)"},
         },
@@ -75,7 +75,7 @@ static RPCHelpMan getbusinessminerstats()
 {
     return RPCHelpMan{
         "getbusinessminerstats",
-        "\nGet statistics for a specific business miner.\n",
+        "Get statistics for a specific business miner.\n",
         {
             {"pubkey_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Public key hash of the miner"},
         },
@@ -123,7 +123,7 @@ static RPCHelpMan listqualifiedbusinessminers()
 {
     return RPCHelpMan{
         "listqualifiedbusinessminers",
-        "\nList all qualified business miners.\n",
+        "List all qualified business miners.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Default{-1}, "Block height (default: current tip)"},
         },
@@ -183,7 +183,7 @@ static RPCHelpMan isbusinessminer()
 {
     return RPCHelpMan{
         "isbusinessminer",
-        "\nCheck if a public key qualifies as a business miner.\n",
+        "Check if a public key qualifies as a business miner.\n",
         {
             {"pubkey_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Public key hash to check"},
             {"height", RPCArg::Type::NUM, RPCArg::Default{-1}, "Block height (default: current tip)"},
@@ -254,7 +254,7 @@ static RPCHelpMan getpowpobstats()
 {
     return RPCHelpMan{
         "getpowpobstats",
-        "\nGet overall PoW/PoB consensus statistics.\n",
+        "Get overall PoW/PoB consensus statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",

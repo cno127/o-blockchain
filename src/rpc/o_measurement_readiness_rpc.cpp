@@ -14,7 +14,7 @@ static RPCHelpMan updateusercount()
 {
     return RPCHelpMan{
         "updateusercount",
-        "\nUpdate user count for an O currency.\n",
+        "Update user count for an O currency.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"user_count", RPCArg::Type::NUM, RPCArg::Optional::NO, "Current user count"},
@@ -56,7 +56,7 @@ static RPCHelpMan updatecoinsupply()
 {
     return RPCHelpMan{
         "updatecoinsupply",
-        "\nUpdate coin supply for an O currency.\n",
+        "Update coin supply for an O currency.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"total_supply", RPCArg::Type::STR, RPCArg::Optional::NO, "Total supply in O coins"},
@@ -98,7 +98,7 @@ static RPCHelpMan getreadinessstatus()
 {
     return RPCHelpMan{
         "getreadinessstatus",
-        "\nGet detailed readiness status for an O currency.\n",
+        "Get detailed readiness status for an O currency.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
         },
@@ -106,15 +106,14 @@ static RPCHelpMan getreadinessstatus()
             RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::STR, "o_currency", "O currency code"},
-                {RPCResult::Type::NUM, "user_count", "Current user count"},
+                {RPCResult::Type::STR, "user_count", "Current user count, as text"},
                 {RPCResult::Type::STR, "coin_supply", "Current coin supply"},
-                {RPCResult::Type::BOOL, "water_price_ready", "Whether ready for water price measurements"},
-                {RPCResult::Type::BOOL, "exchange_rate_ready", "Whether ready for exchange rate measurements"},
-                {RPCResult::Type::BOOL, "fully_ready", "Whether fully ready for all measurements"},
+                {RPCResult::Type::STR, "water_price_ready", "Whether ready for water price measurements, as text"},
+                {RPCResult::Type::STR, "exchange_rate_ready", "Whether ready for exchange rate measurements, as text"},
+                {RPCResult::Type::STR, "fully_ready", "Whether fully ready for all measurements, as text"},
                 {RPCResult::Type::STR, "readiness_status", "Overall readiness status"},
-                {RPCResult::Type::NUM, "user_progress_percent", "Progress towards minimum users"},
-                {RPCResult::Type::NUM, "coin_progress_percent", "Progress towards minimum coins"},
-                {RPCResult::Type::STR, "last_updated", "Last update timestamp"},
+                {RPCResult::Type::STR, "user_progress_percent", "Progress towards minimum users, as text"},
+                {RPCResult::Type::STR, "coin_progress_percent", "Progress towards minimum coins, as text"},
             }
         },
         RPCExamples{
@@ -139,7 +138,7 @@ static RPCHelpMan getreadinessstatistics()
 {
     return RPCHelpMan{
         "getreadinessstatistics",
-        "\nGet overall readiness statistics for all O currencies.\n",
+        "Get overall readiness statistics for all O currencies.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -149,7 +148,7 @@ static RPCHelpMan getreadinessstatistics()
                 {RPCResult::Type::NUM, "exchange_rate_ready_count", "Number of currencies ready for exchange rate measurements"},
                 {RPCResult::Type::NUM, "fully_ready_count", "Number of currencies fully ready for all measurements"},
                 {RPCResult::Type::NUM, "minimum_users_for_water_price", "Minimum users required for water price measurements"},
-                {RPCResult::Type::STR, "minimum_coins_for_exchange_rate", "Minimum coins required for exchange rate measurements"},
+                {RPCResult::Type::NUM, "minimum_coins_for_exchange_rate", "Minimum coins required for exchange rate measurements"},
             }
         },
         RPCExamples{
@@ -173,7 +172,7 @@ static RPCHelpMan getreadyforwaterprice()
 {
     return RPCHelpMan{
         "getreadyforwaterprice",
-        "\nGet list of O currencies ready for water price measurements.\n",
+        "Get list of O currencies ready for water price measurements.\n",
         {},
         RPCResult{
             RPCResult::Type::ARR, "", "",
@@ -203,7 +202,7 @@ static RPCHelpMan getreadyforexchangerate()
 {
     return RPCHelpMan{
         "getreadyforexchangerate",
-        "\nGet list of O currencies ready for exchange rate measurements.\n",
+        "Get list of O currencies ready for exchange rate measurements.\n",
         {},
         RPCResult{
             RPCResult::Type::ARR, "", "",
@@ -233,7 +232,7 @@ static RPCHelpMan getfullyreadycurrencies()
 {
     return RPCHelpMan{
         "getfullyreadycurrencies",
-        "\nGet list of O currencies fully ready for all measurements.\n",
+        "Get list of O currencies fully ready for all measurements.\n",
         {},
         RPCResult{
             RPCResult::Type::ARR, "", "",
@@ -263,7 +262,7 @@ static RPCHelpMan checkmeasurementreadiness()
 {
     return RPCHelpMan{
         "checkmeasurementreadiness",
-        "\nCheck if measurements can be started for an O currency.\n",
+        "Check if measurements can be started for an O currency.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"measurement_type", RPCArg::Type::STR, RPCArg::Optional::NO, "Measurement type ('water_price' or 'exchange_rate')"},

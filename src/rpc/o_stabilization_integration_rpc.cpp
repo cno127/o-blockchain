@@ -20,7 +20,7 @@ static RPCHelpMan getstabilizationintegrationstatus()
 {
     return RPCHelpMan{
         "getstabilizationintegrationstatus",
-        "\nGet the current status of stabilization integration.\n",
+        "Get the current status of stabilization integration.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -56,7 +56,7 @@ static RPCHelpMan getstabilizationconsensusstats()
 {
     return RPCHelpMan{
         "getstabilizationconsensusstats",
-        "\nGet stabilization consensus validation statistics.\n",
+        "Get stabilization consensus validation statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -97,7 +97,7 @@ static RPCHelpMan getstabilizationcoinstats()
 {
     return RPCHelpMan{
         "getstabilizationcoinstats",
-        "\nGet stabilization coin database statistics.\n",
+        "Get stabilization coin database statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -136,7 +136,7 @@ static RPCHelpMan validatestabilizationblock()
 {
     return RPCHelpMan{
         "validatestabilizationblock",
-        "\nValidate stabilization transactions in a block.\n",
+        "Validate stabilization transactions in a block.\n",
         {
             {"block_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Block hash to validate"},
         },
@@ -199,7 +199,7 @@ static RPCHelpMan getstabilizationconsensushash()
 {
     return RPCHelpMan{
         "getstabilizationconsensushash",
-        "\nGet the stabilization consensus hash for a block.\n",
+        "Get the stabilization consensus hash for a block.\n",
         {
             {"block_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Block hash"},
         },
