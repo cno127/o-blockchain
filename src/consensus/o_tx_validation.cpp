@@ -27,6 +27,9 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
     }
     
     int height = pindex->nHeight;
+    // Every date in the block's O transactions is judged against the time of
+    // the block, the same on every node, never against this node's clock.
+    const int64_t block_time = pindex->GetBlockTime();
     int processed_count = 0;
     
     // Process all transactions in the block
@@ -47,7 +50,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             case OTransactions::OTxType::USER_VERIFY: {
                 auto data = OTransactions::ExtractUserVerification(*tx);
                 if (data.has_value()) {
-                    processed = ProcessUserVerification(data.value(), *tx, height);
+                    processed = ProcessUserVerification(data.value(), *tx, height, block_time);
                 }
                 break;
             }
@@ -55,7 +58,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             case OTransactions::OTxType::WATER_PRICE: {
                 auto data = OTransactions::ExtractWaterPriceMeasurement(*tx);
                 if (data.has_value()) {
-                    processed = ProcessWaterPriceMeasurement(data.value(), *tx, height);
+                    processed = ProcessWaterPriceMeasurement(data.value(), *tx, height, block_time);
                 }
                 break;
             }
@@ -63,7 +66,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             case OTransactions::OTxType::EXCHANGE_RATE: {
                 auto data = OTransactions::ExtractExchangeRateMeasurement(*tx);
                 if (data.has_value()) {
-                    processed = ProcessExchangeRateMeasurement(data.value(), *tx, height);
+                    processed = ProcessExchangeRateMeasurement(data.value(), *tx, height, block_time);
                 }
                 break;
             }
@@ -71,7 +74,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             case OTransactions::OTxType::MEASUREMENT_VALIDATION: {
                 auto data = OTransactions::ExtractMeasurementValidation(*tx);
                 if (data.has_value()) {
-                    processed = ProcessMeasurementValidation(data.value(), *tx, height);
+                    processed = ProcessMeasurementValidation(data.value(), *tx, height, block_time);
                 }
                 break;
             }
@@ -79,7 +82,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             case OTransactions::OTxType::MEASUREMENT_INVITE: {
                 auto data = OTransactions::ExtractMeasurementInvite(*tx);
                 if (data.has_value()) {
-                    processed = ProcessMeasurementInvite(data.value(), *tx, height);
+                    processed = ProcessMeasurementInvite(data.value(), *tx, height, block_time);
                 }
                 break;
             }
@@ -106,7 +109,8 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
 bool ProcessUserVerification(
     const OTransactions::CUserVerificationData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 ) {
     LogPrintf("O Validation: Processing user verification [%s] for %s from %s at height %d\n",
              data.identity_provider.c_str(), data.user_id.c_str(), data.country_code.c_str(), height);
@@ -136,7 +140,8 @@ bool ProcessUserVerification(
     // Check if already verified (prevent duplicates)
     if (g_brightid_db) {
         auto existing = g_brightid_db->ReadUser(user_key);
-        if (existing.has_value() && existing->IsVerified()) {
+        // A verification that has run out by the time of the block can be renewed.
+        if (existing.has_value() && existing->IsVerified() && VerificationRunsAt(*existing, block_time)) {
             LogPrintf("O Validation: User %s already verified, skipping\n",
                      user_key.c_str());
             return true;  // Not an error, just redundant
@@ -228,7 +233,8 @@ OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactio
 bool ProcessWaterPriceMeasurement(
     const OTransactions::CWaterPriceMeasurementData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 ) {
     LogPrintf("O Validation: Processing water price measurement for %s at height %d\n",
              data.currency_code.c_str(), height);
@@ -240,13 +246,13 @@ bool ProcessWaterPriceMeasurement(
     }
     
     // Validate measurer is verified
-    if (!IsMeasurerVerified(data.measurer.GetPubKey())) {
+    if (!IsMeasurerVerified(data.measurer.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Measurer not verified for water price measurement\n");
         return false;
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey())) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -279,7 +285,8 @@ bool ProcessWaterPriceMeasurement(
 bool ProcessExchangeRateMeasurement(
     const OTransactions::CExchangeRateMeasurementData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 ) {
     LogPrintf("O Validation: Processing exchange rate measurement %s/%s at height %d\n",
              data.from_currency.c_str(), data.to_currency.c_str(), height);
@@ -291,13 +298,13 @@ bool ProcessExchangeRateMeasurement(
     }
     
     // Validate measurer is verified
-    if (!IsMeasurerVerified(data.measurer.GetPubKey())) {
+    if (!IsMeasurerVerified(data.measurer.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Measurer not verified for exchange rate measurement\n");
         return false;
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey())) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -386,7 +393,7 @@ bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
     return valid;
 }
 
-bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer) {
+bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer, int64_t block_time) {
     if (!OMeasurement::g_measurement_db) {
         return false;
     }
@@ -401,9 +408,8 @@ bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& meas
         return false;
     }
     
-    // Check if not expired
-    int64_t current_time = GetTime();
-    if (invite->expires_at < current_time) {
+    // Not expired at the time of the block (not at the time on this node's clock)
+    if (invite->expires_at < block_time) {
         return false;
     }
     
@@ -447,7 +453,7 @@ bool ValidateWaterPriceProof(
     return false;
 }
 
-bool IsMeasurerVerified(const CPubKey& measurer) {
+bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time) {
     if (!g_brightid_db) {
         return false;
     }
@@ -466,13 +472,20 @@ bool IsMeasurerVerified(const CPubKey& measurer) {
         return false;
     }
     
+    // A verification that has run out by the time of the block does not count.
+    // (Nothing else marks it: a query must not write to the shared database.)
+    if (!VerificationRunsAt(*user, block_time)) {
+        return false;
+    }
+    
     return user->IsVerified() && user->IsActive();
 }
 
 bool ProcessMeasurementValidation(
     const OTransactions::CMeasurementValidationData& data,
     const CTransaction& tx,
-    int height)
+    int height,
+    int64_t block_time)
 {
     // Basic validation
     if (!data.IsValid()) {
@@ -481,7 +494,7 @@ bool ProcessMeasurementValidation(
     }
     
     // Check validator is verified
-    if (!IsMeasurerVerified(data.validator.GetPubKey())) {
+    if (!IsMeasurerVerified(data.validator.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Validator not verified in BrightID database\n");
         return false;
     }
@@ -581,7 +594,8 @@ bool ProcessMeasurementValidation(
 bool ProcessMeasurementInvite(
     const OTransactions::CMeasurementInviteData& data,
     const CTransaction& tx,
-    int height)
+    int height,
+    int64_t block_time)
 {
     // Basic validation
     if (!data.IsValid()) {
@@ -590,7 +604,7 @@ bool ProcessMeasurementInvite(
     }
     
     // Check if invited user is verified
-    if (!IsMeasurerVerified(data.invited_user.GetPubKey())) {
+    if (!IsMeasurerVerified(data.invited_user.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Invited user not verified in BrightID database\n");
         return false;
     }
@@ -635,7 +649,7 @@ bool ProcessMeasurementInvite(
     invite.created_at = data.created_at;
     invite.expires_at = data.expires_at;
     invite.is_used = false;
-    invite.is_expired = (data.expires_at < GetTime());
+    invite.is_expired = (data.expires_at < block_time);
     invite.block_height = data.block_height;
     
     // Store invitation

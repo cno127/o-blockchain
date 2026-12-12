@@ -243,6 +243,10 @@ void OJournalCurrencyStatus(const std::string& currency)
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
 {
     if (!pindex) return false;
+    // History of the block's stabilization payments: kept here, once, for a
+    // block that joined the chain, from the state the block was checked against
+    // (before its own measurements change it) and dated with the block's time.
+    g_stabilization_mining.RecordBlockStabilization(pindex->GetBlockHash(), block, pindex->nHeight, pindex->GetBlockTime());
     OJournalBegin(pindex->GetBlockHash());
     const bool processed{ProcessOTransactions(block, pindex)};
     // Issue #5: the stability state changes here and nowhere else. It is
@@ -257,6 +261,7 @@ bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
 bool UndoOBlockState(const uint256& block_hash)
 {
     LOCK(g_journal_mutex);
+    g_stabilization_mining.ForgetBlockStabilization(block_hash);
     if (!g_brightid_db) return true;
     const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
     if (!stored.has_value()) return true;

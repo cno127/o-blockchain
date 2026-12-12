@@ -135,7 +135,7 @@ public:
     bool RestoreStabilityStatus(const std::string& currency, const std::optional<CurrencyStabilityInfo>& earlier);
 
     /** Forget the state held in memory; the stored state is untouched (tests: a restart). */
-    void ClearMemoryForTest() { m_currency_status.clear(); }
+    void ClearMemoryForTest() { m_currency_status.clear(); m_stabilization_txs.clear(); m_block_stabilization.clear(); m_stats = InternalStats{}; }
     
     /** Get all unstable currencies */
     std::vector<std::string> GetUnstableCurrencies() const;
@@ -182,8 +182,22 @@ public:
     
     // ===== Stabilization Transactions =====
     
-    /** Create stabilization transactions for a block */
-    std::vector<CTransaction> CreateStabilizationTransactions(const CBlock& block, int height);
+    /** The stabilization transactions a block at this height must carry.
+     *
+     *  Computes and returns; records nothing. It runs for a block template, for
+     *  a block that is only being checked, and for a block that may be refused,
+     *  any number of times. `records`, when given, receives one record per
+     *  transaction (timestamp left at 0). */
+    std::vector<CTransaction> CreateStabilizationTransactions(const CBlock& block, int height,
+                                                              std::vector<StabilizationTransaction>* records = nullptr);
+
+    /** Keep the history of a block that joined the chain: once per block, dated
+     *  with the block's time. Called by OConsensus::ApplyOBlockState, before the
+     *  block's own measurements change the state. */
+    void RecordBlockStabilization(const uint256& block_hash, const CBlock& block, int height, int64_t block_time);
+
+    /** Remove the history of a block that left the chain. */
+    void ForgetBlockStabilization(const uint256& block_hash);
     
     /** Record stabilization transaction */
     void RecordStabilizationTransaction(const StabilizationTransaction& tx);
@@ -231,6 +245,8 @@ private:
     // Storage
     std::map<std::string, CurrencyStabilityInfo> m_currency_status;
     std::map<uint256, StabilizationTransaction> m_stabilization_txs;
+    //! History kept per block of the chain (block hash -> its records).
+    std::map<uint256, std::vector<StabilizationTransaction>> m_block_stabilization;
     
     // Statistics
     struct InternalStats {

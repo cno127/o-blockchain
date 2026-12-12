@@ -5,6 +5,7 @@
 #ifndef BITCOIN_CONSENSUS_O_TX_VALIDATION_H
 #define BITCOIN_CONSENSUS_O_TX_VALIDATION_H
 
+#include <consensus/brightid_integration.h>
 #include <consensus/validation.h>
 #include <measurement/measurement_system.h>
 #include <primitives/o_transactions.h>
@@ -54,12 +55,15 @@ OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactio
  * @param data The verification data
  * @param tx The transaction containing this data
  * @param height Block height
+ * @param block_time Time of the block being processed. Every date is judged
+ *        against it, never against the clock of the node.
  * @return true if valid and processed, false otherwise
  */
 bool ProcessUserVerification(
     const OTransactions::CUserVerificationData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 );
 
 /**
@@ -75,12 +79,15 @@ bool ProcessUserVerification(
  * @param data The measurement data
  * @param tx The transaction containing this data
  * @param height Block height
+ * @param block_time Time of the block being processed. Every date is judged
+ *        against it, never against the clock of the node.
  * @return true if valid and processed, false otherwise
  */
 bool ProcessWaterPriceMeasurement(
     const OTransactions::CWaterPriceMeasurementData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 );
 
 /**
@@ -96,12 +103,15 @@ bool ProcessWaterPriceMeasurement(
  * @param data The measurement data
  * @param tx The transaction containing this data
  * @param height Block height
+ * @param block_time Time of the block being processed. Every date is judged
+ *        against it, never against the clock of the node.
  * @return true if valid and processed, false otherwise
  */
 bool ProcessExchangeRateMeasurement(
     const OTransactions::CExchangeRateMeasurementData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 );
 
 /**
@@ -139,12 +149,15 @@ bool ValidateUserSignature(const OTransactions::CUserVerificationData& data);
  * @param data The validation data
  * @param tx The transaction containing this data
  * @param height Block height
+ * @param block_time Time of the block being processed. Every date is judged
+ *        against it, never against the clock of the node.
  * @return true if valid and processed, false otherwise
  */
 bool ProcessMeasurementValidation(
     const OTransactions::CMeasurementValidationData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 );
 
 /**
@@ -161,12 +174,15 @@ bool ProcessMeasurementValidation(
  * @param data The invitation data
  * @param tx The transaction containing this data
  * @param height Block height
+ * @param block_time Time of the block being processed. Every date is judged
+ *        against it, never against the clock of the node.
  * @return true if valid and processed, false otherwise
  */
 bool ProcessMeasurementInvite(
     const OTransactions::CMeasurementInviteData& data,
     const CTransaction& tx,
-    int height
+    int height,
+    int64_t block_time
 );
 
 /**
@@ -176,9 +192,10 @@ bool ProcessMeasurementInvite(
  * 
  * @param invite_id The invitation ID
  * @param measurer The public key of the measurer
+ * @param block_time Time of the block: the invitation must not have expired by then
  * @return true if invitation is valid and not expired
  */
-bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer);
+bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer, int64_t block_time);
 
 /**
  * Validate water price proof
@@ -200,9 +217,17 @@ bool ValidateWaterPriceProof(
  * Check if measurer is verified for measurements
  * 
  * @param measurer The public key of the measurer
- * @return true if measurer is verified in BrightID database
+ * @param block_time Time of the block: a verification that has run out by then does not count
+ * @return true if measurer is verified in the identity database
  */
-bool IsMeasurerVerified(const CPubKey& measurer);
+bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time);
+
+/** Does this user's verification still run at the time of the block? Its last
+ *  second is `expiration_timestamp` itself. */
+inline bool VerificationRunsAt(const VerifiedUser& user, int64_t block_time)
+{
+    return user.expiration_timestamp >= block_time;
+}
 
 } // namespace OConsensus
 
