@@ -172,12 +172,12 @@ std::optional<BrightIDUser> BrightIDIntegration::GetUserStatus(const std::string
     
     BrightIDUser user = user_opt.value();
     
-    // Check if verification has expired
+    // A verification that has run out is reported as expired. The answer is
+    // for the caller only: a query writes nothing to the database, which every
+    // node must hold alike (block processing judges expiry by the block's time).
     if (user.expiration_timestamp < GetTime()) {
         user.status = BrightIDStatus::EXPIRED;
         user.is_active = false;
-        // Update in database
-        g_brightid_db->WriteUser(brightid_address, user);
         return user;
     }
     

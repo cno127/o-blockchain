@@ -264,7 +264,7 @@ double StabilizationMining::CalculateExchangeRateDeviation(const std::string& cu
 }
 
 std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
-    const CBlock& block, int height) {
+    const CBlock& block, int height, std::vector<StabilizationTransaction>* records) {
     std::vector<CTransaction> stab_txs;
     CAmount total_coins = CalculateStabilizationCoins(block, height);
     
@@ -319,9 +319,11 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         stab_record.coins_created = currency_coins;
         stab_record.recipients = recipients;
         stab_record.block_height = height;
-        stab_record.timestamp = GetTime();
+        stab_record.timestamp = 0; // dated by RecordBlockStabilization, with the block's time
         stab_record.deviation_ratio = info->stability_ratio;
-        RecordStabilizationTransaction(stab_record);
+        // Nothing is recorded here: this runs for templates and for blocks that
+        // are only checked. See RecordBlockStabilization.
+        if (records) records->push_back(stab_record);
         
         LogPrintf("O Stabilization: Created stabilization transaction - "
                   "Currency: %s, Total: %d, Recipients: %d\n",
@@ -329,6 +331,34 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
     }
     
     return stab_txs;
+}
+
+void StabilizationMining::RecordBlockStabilization(const uint256& block_hash, const CBlock& block, int height, int64_t block_time) {
+    if (m_block_stabilization.count(block_hash)) return; // once per block
+    if (!ShouldTriggerStabilization(block, height)) return;
+    std::vector<StabilizationTransaction> records;
+    CreateStabilizationTransactions(block, height, &records);
+    if (records.empty()) return;
+    for (auto& record : records) {
+        record.timestamp = block_time;
+        RecordStabilizationTransaction(record);
+    }
+    m_block_stabilization.emplace(block_hash, std::move(records));
+}
+
+void StabilizationMining::ForgetBlockStabilization(const uint256& block_hash) {
+    const auto it = m_block_stabilization.find(block_hash);
+    if (it == m_block_stabilization.end()) return;
+    for (const auto& record : it->second) {
+        m_stats.total_coins_created -= record.coins_created;
+        m_stats.total_transactions--;
+        m_stats.total_recipients -= record.recipients.size();
+        const auto tx_it = m_stabilization_txs.find(record.tx_id);
+        if (tx_it != m_stabilization_txs.end() && tx_it->second.block_height == record.block_height) {
+            m_stabilization_txs.erase(tx_it);
+        }
+    }
+    m_block_stabilization.erase(it);
 }
 
 void StabilizationMining::RecordStabilizationTransaction(const StabilizationTransaction& tx) {
