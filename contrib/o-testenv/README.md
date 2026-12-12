@@ -63,3 +63,36 @@ Two things the tests do on purpose:
 In a test, `flow.check("ID", "what it checks", function, needs=["EARLIER-ID"])`. The function
 returns a value on success and raises on failure. `flow.fact("name", value)` records an
 observation that is reported and not judged. Helpers are in `test/functional/o_flow.py`.
+
+## 5. The identity provider of a test network
+
+A user becomes a verified user when a block carries a verification approved by an identity
+provider. No provider is chosen for the real network. On a **test network only**, the node
+accepts provider keys given at start-up, and whoever runs the test network signs the
+verifications. A main network node refuses the option and stops.
+
+```
+# once, by the operator of the test network (needs python package cryptography 45 or later)
+contrib/o-testenv/o_provider_tool.py newkey --id testnet-operator --out provider.json
+#   -> prints  -otestidentityprovider=testnet-operator:<key>   to start EVERY node with
+
+# for each user: the user gives a public key of their wallet, the operator approves it
+contrib/o-testenv/o_provider_tool.py approve --key provider.json --user-id alice \
+    --country FRA --currency OEUR --pubkey <the user's public key>
+#   -> prints the submituserverificationtx command the user runs in their own wallet
+```
+
+To know:
+
+- Every node of one test network must be started with the same provider list. A node without
+  it refuses the verifications the others accept, and they stop agreeing on who is verified.
+- The approval covers the user's id, country, birth currency, public key and the time it was
+  signed: the user must submit exactly those, which is what the printed command does.
+- `provider.json` holds the secret, unencrypted. Whoever reads it can verify anybody on that
+  network. It is test equipment.
+- A verification is larger than what a node relays by default (its approval is a 2,490-byte
+  signature). Start the nodes of the test network with `-datacarriersize=4000`, or hand the
+  transaction to a node that mines. In a block it is valid either way.
+- The measurement commands (`submitwaterpricetx`, `submitexchangeratetx`, `submitvalidationtx`)
+  take the public key to sign with as their last argument. It must be the key the user is
+  verified with; without it they sign with a new key and the measurement is refused.

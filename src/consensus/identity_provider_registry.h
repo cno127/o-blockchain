@@ -80,6 +80,9 @@ public:
     
     /** Remove a provider (mark as inactive) */
     bool RemoveProvider(const std::string& provider_id);
+
+    /** Unit tests only: back to the list a node has before anything is loaded. */
+    void ClearForTest();
     
     /** Get provider by ID */
     std::optional<IdentityProvider> GetProvider(const std::string& provider_id) const;
@@ -123,6 +126,26 @@ public:
 
 /** Global identity provider registry instance */
 extern IdentityProviderRegistry g_identity_provider_registry;
+
+/** Issue #55: identity providers given when a TEST network node is started.
+ *
+ *  Decided 12 December 2026: on test networks only, the node accepts identity
+ *  provider keys given at start-up (-otestidentityprovider=<id>:<key>), and the
+ *  operator of the test network signs the verifications. Mainnet is untouched:
+ *  there the option is refused and the list of the chain parameters stands
+ *  alone. No real provider is chosen by this.
+ *
+ *  Each value is "<id>:<key>": the id a user verification names (1 to 50
+ *  characters among a-z, 0-9, '_' and '-') and the hybrid key in hexadecimal
+ *  (33-byte compressed secp256k1 key, then the 1,312-byte ML-DSA-44 key).
+ *
+ *  A node accepts a verification only if it was started with the key that
+ *  signed it, so every node of one test network must be given the same list:
+ *  it is part of what that network agrees on.
+ *
+ *  Returns false with a reason; `out` is then left as it was. */
+bool ParseTestIdentityProviders(const std::vector<std::string>& values, bool test_chain,
+                                std::vector<Consensus::OLaunchIdentityProvider>& out, std::string& error);
 
 } // namespace OConsensus
 

@@ -13,7 +13,9 @@ Then two commands that write on one node without a transaction, to see whether
 the nodes still agree afterwards, and a restart.
 """
 import json
+import time
 
+from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
 from o_flow import NO_DOC_CHECK, Flow, data_output_hex, expect, o_state, same_on_all, sign_o_tx
 
@@ -22,7 +24,11 @@ class OFlowMeasurement(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
         self.setup_clean_chain = True
-        self.extra_args = [NO_DOC_CHECK] * self.num_nodes
+        # Issue #55: a test network has the identity provider its operator gives every node at
+        # start-up. Here the test is the operator: it makes the key and signs the approvals.
+        self.provider = o_identity_provider.TestProvider.generate("testnet-operator") if o_identity_provider.available() else None
+        provider_args = [self.provider.node_option()] if self.provider else []
+        self.extra_args = [NO_DOC_CHECK + provider_args] * self.num_nodes
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -51,6 +57,22 @@ class OFlowMeasurement(BitcoinTestFramework):
         flow.fact("measurement_statistics_at_start", stats0)
 
         mining_address = wa.getnewaddress()
+        validator_pubkey = wa.getaddressinfo(wa.getnewaddress("", "legacy"))["pubkey"]
+
+        def mine_quietly(wallet, tx_hex):
+            """Put an O transaction in a block without making a numbered step of it."""
+            self.generateblock(a, mining_address, [sign_o_tx(wallet, tx_hex)])
+            self.sync_blocks()
+
+        def verify_user(wallet, user_id, pubkey):
+            """The provider approves a user for a public key; the user's wallet builds the transaction."""
+            expect(self.provider is not None,
+                   "this python cannot sign as an identity provider (package 'cryptography' 45 or later needed)")
+            data = json.dumps({"method": "test network operator"})
+            signed_at = int(time.time())
+            approval = self.provider.approve(user_id, "USA", "OUSD", data, signed_at, 0, pubkey)
+            return wallet.submituserverificationtx(user_id, self.provider.provider_id, "USA", "OUSD", data,
+                                                   approval, 0, pubkey, str(signed_at))
 
         def carry(prefix, what, wallet, node, needs_extra=()):
             """Steps 02 to 04 for one O transaction: sign, relay under the default rules, get it into a
@@ -105,8 +127,9 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         # ---- identity ----------------------------------------------------------------------------
         def create_user():
-            r = wb.submituserverificationtx("user-0001", "brightid", "USA", "OUSD", json.dumps({"score": 95}),
-                                            "ab" * 64)
+            # The provider approves this user for this public key at this time; the user's wallet
+            # then submits exactly what was approved.
+            r = verify_user(wb, "user-0001", measurer_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
         flow.check("ID-01", "the wallet of a new user builds its user-verification transaction", create_user)
@@ -130,8 +153,10 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         # ---- water price -------------------------------------------------------------------------
         def create_water():
-            r = wb.submitwaterpricetx("USD", "1500000", invite_id, "url", "https://example.org/water-1l")
+            # Signed with the key the measurer is verified with and was invited on.
+            r = wb.submitwaterpricetx("USD", "1500000", invite_id, "url", "https://example.org/water-1l", measurer_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
+            expect(r["measurer"] == measurer_pubkey, f"signed with another key: {r['measurer']}")
             return r
         flow.check("WP-01", "the invited measurer's wallet builds a water-price transaction", create_water)
         carry("WP", "water price", wb, b)
@@ -144,14 +169,22 @@ class OFlowMeasurement(BitcoinTestFramework):
         flow.check("WP-06", "both nodes count exactly one water price", water_counted, needs=["WP-04", "INV-06"])
 
         def average():
-            value = same_on_all([a, b], lambda n: n.getaveragewaterprice("USD", 7))
+            # 'getaveragewaterprice' gives an average from five measurements on; with one, the
+            # command that gives the average with its confidence is read.
+            value = same_on_all([a, b], lambda n: n.getaveragewaterpricewithconfidence("USD", 7))
             flow.fact("average_water_price_USD", value)
+            expect(value["measurement_count"] == 1, f"{value['measurement_count']} measurements, not 1")
+            # One measurement of 1.50 dollars, carried as 1,500,000: the average is in dollars.
+            expect(abs(float(value["average_price"]) - 1.5) < 1e-9, f"the average is {value['average_price']}, not 1.5")
+            expect(not value["is_statistically_significant"], "one measurement was given as significant")
             return value
-        flow.check("WP-07", "both nodes give the same average water price for USD", average, needs=["WP-06"])
+        flow.check("WP-07", "both nodes give the same average water price for USD", average, needs=["WP-05"])
 
         # ---- exchange rate -----------------------------------------------------------------------
         def create_rate():
-            r = wb.submitexchangeratetx("OUSD", "USD", "1500000", "b2" * 32, "https://example.org/ousd-usd")
+            # An exchange rate needs an invitation of its own.
+            mine_quietly(wa, wa.submitinvitetx("b2" * 32, measurer_pubkey, "exchange_rate", "USD", "1900000000")["tx_hex"])
+            r = wb.submitexchangeratetx("OUSD", "USD", "1500000", "b2" * 32, "https://example.org/ousd-usd", measurer_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
         flow.check("XR-01", "a measurer's wallet builds an exchange-rate transaction", create_rate)
@@ -159,7 +192,10 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         # ---- validation --------------------------------------------------------------------------
         def create_validation():
-            r = wa.submitvalidationtx("c3" * 32, "water_price", True, "source page checked")
+            # The validator is a verified user too, and validates the water price carried above.
+            mine_quietly(wa, verify_user(wa, "user-0002", validator_pubkey)["tx_hex"])
+            r = wa.submitvalidationtx(flow.values["WP-01"]["measurement_id"], "water_price", True, "source page checked",
+                                      validator_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
         flow.check("VAL-01", "a validator's wallet builds a validation transaction", create_validation)

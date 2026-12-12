@@ -115,6 +115,17 @@ static CKey GetWalletKeyForOSigning(const CWallet& wallet, const CPubKey& pubkey
         "(a wallet without private keys, or a key of another wallet)");
 }
 
+/** A public key given to a command, which must be a key of this wallet (it signs with it). */
+static CPubKey ParseOSigningPubKey(const UniValue& value)
+{
+    const std::vector<unsigned char> bytes = ParseHex(value.get_str());
+    const CPubKey pubkey(bytes.begin(), bytes.end());
+    if (bytes.size() != CPubKey::COMPRESSED_SIZE || !pubkey.IsValid()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid public key (expected a 33-byte compressed key, hex)");
+    }
+    return pubkey;
+}
+
 // ===== RPC Command Implementations =====
 
 static RPCHelpMan submituserverificationtx()
@@ -132,6 +143,7 @@ static RPCHelpMan submituserverificationtx()
             {"provider_signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Provider's signature (hex)"},
             {"expiration", RPCArg::Type::NUM, RPCArg::Default{0}, "Expiration timestamp (0 = never)"},
             {"o_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key to register, hex; it must be a key of this wallet, which signs with it (default = a new key of this wallet)"},
+            {"timestamp", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Time of the verification as the provider signed it (Unix time, number or numeric string). The provider's signature covers it, with the public key: both must be the ones the provider was given. Default = now, which no signature made beforehand can match."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -167,6 +179,11 @@ static RPCHelpMan submituserverificationtx()
             data.verification_data = request.params[4].get_str();
             data.provider_sig = ParseHex(request.params[5].get_str());
             data.timestamp = GetTime();
+            if (request.params.size() > 8 && !request.params[8].isNull()) {
+                data.timestamp = request.params[8].isNum() ? request.params[8].getInt<int64_t>()
+                                                           : LocaleIndependentAtoi<int64_t>(request.params[8].get_str());
+                if (data.timestamp <= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid timestamp");
+            }
             data.expiration = (request.params.size() > 6 && !request.params[6].isNull()) ? request.params[6].getInt<int64_t>() : 0;
             
             // Get O pubkey from wallet
@@ -254,6 +271,7 @@ static RPCHelpMan submitwaterpricetx()
             {"invite_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Measurement invitation ID"},
             {"proof_type", RPCArg::Type::STR, RPCArg::Optional::NO, "'url' or 'gps_photo'"},
             {"proof_data", RPCArg::Type::STR, RPCArg::Optional::NO, "URL or GPS coords + photo hash"},
+            {"measurer_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key that signs, hex: the key this wallet's user is verified with and was invited on. Default = a new key of this wallet, which is no verified user's key: the measurement is then refused."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -263,6 +281,9 @@ static RPCHelpMan submitwaterpricetx()
                 {RPCResult::Type::STR, "type", "Transaction type (WATER_PRICE)"},
                 {RPCResult::Type::STR, "currency", "Currency measured"},
                 {RPCResult::Type::NUM, "price", "Price value"},
+                {RPCResult::Type::STR, "proof_type", "Proof type"},
+                {RPCResult::Type::STR_HEX, "measurer", "Public key that signed"},
+                {RPCResult::Type::STR_HEX, "measurement_id", "Id of this measurement, the one a validation names"},
             }
         },
         RPCExamples{
@@ -295,26 +316,31 @@ static RPCHelpMan submitwaterpricetx()
             data.proof_data = request.params[4].get_str();
             data.timestamp = GetTime();
             
-            // Get measurer pubkey from wallet
-            util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "measurement");
-            if (!dest_result) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
-            }
-            
-            CTxDestination dest = *dest_result;
-            const PKHash* pkhash = std::get_if<PKHash>(&dest);
-            if (!pkhash) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
-            }
-            
-            CKeyID keyid = ToKeyID(*pkhash);
-            
-            // Get public key
+            // The key that signs. It must be the key the measurer is verified with: a
+            // measurement or a validation is refused unless its signer is a verified user.
             CPubKey measurer_pubkey;
-            CScript script_pubkey = GetScriptForDestination(dest);
-            std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
-            if (!provider || !provider->GetPubKey(keyid, measurer_pubkey)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+            if (request.params.size() > 5 && !request.params[5].isNull()) {
+                measurer_pubkey = ParseOSigningPubKey(request.params[5]); // the wallet must hold it: it signs below
+            } else {
+                // No key given: a new key of this wallet, which no user is verified with.
+                util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "measurement");
+                if (!dest_result) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
+                }
+            
+                CTxDestination dest = *dest_result;
+                const PKHash* pkhash = std::get_if<PKHash>(&dest);
+                if (!pkhash) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
+                }
+            
+                CKeyID keyid = ToKeyID(*pkhash);
+            
+                CScript script_pubkey = GetScriptForDestination(dest);
+                std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
+                if (!provider || !provider->GetPubKey(keyid, measurer_pubkey)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+                }
             }
             
             data.measurer = measurer_pubkey;
@@ -346,6 +372,7 @@ static RPCHelpMan submitwaterpricetx()
             result.pushKV("price", data.GetPriceAsDouble());
             result.pushKV("proof_type", data.proof_type);
             result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));
+            result.pushKV("measurement_id", data.GetHash().GetHex());
             
             return result;
         },
@@ -364,6 +391,7 @@ static RPCHelpMan submitexchangeratetx()
             {"exchange_rate", RPCArg::Type::STR, RPCArg::Optional::NO, "Rate * 1,000,000 (6 decimal places, numeric string or number)"},
             {"invite_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Measurement invitation ID"},
             {"proof_data", RPCArg::Type::STR, RPCArg::Optional::NO, "Exchange platform URL or proof"},
+            {"measurer_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key that signs, hex: the key this wallet's user is verified with and was invited on. Default = a new key of this wallet, which is no verified user's key: the measurement is then refused."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -374,6 +402,8 @@ static RPCHelpMan submitexchangeratetx()
                 {RPCResult::Type::STR, "from_currency", "From currency"},
                 {RPCResult::Type::STR, "to_currency", "To currency"},
                 {RPCResult::Type::NUM, "rate", "Exchange rate"},
+                {RPCResult::Type::STR_HEX, "measurer", "Public key that signed"},
+                {RPCResult::Type::STR_HEX, "measurement_id", "Id of this measurement, the one a validation names"},
             }
         },
         RPCExamples{
@@ -406,26 +436,31 @@ static RPCHelpMan submitexchangeratetx()
             data.proof_data = request.params[4].get_str();
             data.timestamp = GetTime();
             
-            // Get measurer pubkey from wallet
-            util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "measurement");
-            if (!dest_result) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
-            }
-            
-            CTxDestination dest = *dest_result;
-            const PKHash* pkhash = std::get_if<PKHash>(&dest);
-            if (!pkhash) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
-            }
-            
-            CKeyID keyid = ToKeyID(*pkhash);
-            
-            // Get public key
+            // The key that signs. It must be the key the measurer is verified with: a
+            // measurement or a validation is refused unless its signer is a verified user.
             CPubKey measurer_pubkey;
-            CScript script_pubkey = GetScriptForDestination(dest);
-            std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
-            if (!provider || !provider->GetPubKey(keyid, measurer_pubkey)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+            if (request.params.size() > 5 && !request.params[5].isNull()) {
+                measurer_pubkey = ParseOSigningPubKey(request.params[5]); // the wallet must hold it: it signs below
+            } else {
+                // No key given: a new key of this wallet, which no user is verified with.
+                util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "measurement");
+                if (!dest_result) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
+                }
+            
+                CTxDestination dest = *dest_result;
+                const PKHash* pkhash = std::get_if<PKHash>(&dest);
+                if (!pkhash) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
+                }
+            
+                CKeyID keyid = ToKeyID(*pkhash);
+            
+                CScript script_pubkey = GetScriptForDestination(dest);
+                std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
+                if (!provider || !provider->GetPubKey(keyid, measurer_pubkey)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+                }
             }
             
             data.measurer = measurer_pubkey;
@@ -457,6 +492,7 @@ static RPCHelpMan submitexchangeratetx()
             result.pushKV("to_currency", data.to_currency);
             result.pushKV("rate", data.GetRateAsDouble());
             result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));
+            result.pushKV("measurement_id", data.GetHash().GetHex());
             
             return result;
         },
@@ -474,6 +510,7 @@ static RPCHelpMan submitvalidationtx()
             {"measurement_type", RPCArg::Type::STR, RPCArg::Optional::NO, "'water_price' or 'exchange_rate'"},
             {"validation_result", RPCArg::Type::BOOL, RPCArg::Default{true}, "true = valid, false = invalid"},
             {"validation_notes", RPCArg::Type::STR, RPCArg::Default{""}, "Optional notes (e.g., why invalid)"},
+            {"validator_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key that signs, hex: the key this wallet's user is verified with. Default = a new key of this wallet, which is no verified user's key: the validation is then refused."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -517,26 +554,31 @@ static RPCHelpMan submitvalidationtx()
             data.validation_notes = request.params[3].isNull() ? "" : request.params[3].get_str();
             data.timestamp = GetTime();
             
-            // Get validator pubkey from wallet
-            util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "validation");
-            if (!dest_result) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
-            }
-            
-            CTxDestination dest = *dest_result;
-            const PKHash* pkhash = std::get_if<PKHash>(&dest);
-            if (!pkhash) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
-            }
-            
-            CKeyID keyid = ToKeyID(*pkhash);
-            
-            // Get public key
+            // The key that signs. It must be the key the validator is verified with: a
+            // measurement or a validation is refused unless its signer is a verified user.
             CPubKey validator_pubkey;
-            CScript script_pubkey = GetScriptForDestination(dest);
-            std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
-            if (!provider || !provider->GetPubKey(keyid, validator_pubkey)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+            if (request.params.size() > 4 && !request.params[4].isNull()) {
+                validator_pubkey = ParseOSigningPubKey(request.params[4]); // the wallet must hold it: it signs below
+            } else {
+                // No key given: a new key of this wallet, which no user is verified with.
+                util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "validation");
+                if (!dest_result) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get wallet address: " + util::ErrorString(dest_result).original);
+                }
+            
+                CTxDestination dest = *dest_result;
+                const PKHash* pkhash = std::get_if<PKHash>(&dest);
+                if (!pkhash) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Address is not a valid public key hash");
+                }
+            
+                CKeyID keyid = ToKeyID(*pkhash);
+            
+                CScript script_pubkey = GetScriptForDestination(dest);
+                std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
+                if (!provider || !provider->GetPubKey(keyid, validator_pubkey)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get public key from wallet");
+                }
             }
             
             data.validator = validator_pubkey;
