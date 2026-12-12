@@ -145,6 +145,16 @@ target_link_libraries(bitcoin_consensus
     secp256k1
 )
 
+# O planetary restoration, part 1: the accounting of a restoration contract
+# (plain arithmetic, test value only). Linked into the unit tests alone.
+add_library(o_restoration STATIC EXCLUDE_FROM_ALL
+  o_restoration/accounting.cpp
+)
+target_link_libraries(o_restoration
+  PRIVATE
+    core_interface
+)
+
 if(WITH_ZMQ)
   add_subdirectory(zmq)
 endif()

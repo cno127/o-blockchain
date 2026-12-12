@@ -128,6 +128,7 @@ add_executable(test_bitcoin
   validationinterface_tests.cpp
   versionbits_tests.cpp
   simple_o_tests.cpp
+  o_restoration_tests.cpp
   user_consensus_tests.cpp
   o_pow_pob_tests.cpp
   o_reward_tests.cpp
@@ -159,6 +160,7 @@ target_link_libraries(test_bitcoin
   bitcoin_consensus
   minisketch
   secp256k1
+  o_restoration
   Boost::headers
   libevent::extra
 )
