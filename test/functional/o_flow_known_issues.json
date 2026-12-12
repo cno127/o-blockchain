@@ -1,0 +1,19 @@
+{
+ "RPC-01": "found 2026-12-11, not filed: 7 commands are written in src/rpc but never registered (registeruser, getuserstatus, listverifiedusers, getuserstats, submitendorsement, doescountryrequirekyc, getallowedverificationmethods)",
+ "RPC-02": "found 2026-12-11, not filed: every O command's description starts with a newline, which the help printer refuses",
+ "RPC-03": "found 2026-12-11, not filed: same cause as RPC-02, the usage message cannot be printed",
+ "RPC-06": "found 2026-12-11, not filed: src/httprpc.cpp hands the wallet context only on /wallet/<name>",
+ "RPC-07": "found 2026-12-11, not filed: 14 read commands return fields or types their documentation does not declare",
+ "RPC-08": "found 2026-12-11, not filed: src/httprpc.cpp replaces the node context on /wallet/<name>, so node commands fail there",
+ "ID-01": "found 2026-12-11, not filed: the command asks the wallet for a solving provider, which holds no private key; no user signature, so the data is refused",
+ "WP-01": "found 2026-12-11, not filed: same cause as ID-01 ('Failed to get private key for signing')",
+ "XR-01": "found 2026-12-11, not filed: same cause as ID-01",
+ "VAL-01": "found 2026-12-11, not filed: same cause as ID-01",
+ "INV-03": "the data output is 101 bytes, above the 83-byte relay limit of this code base (noted in the review of PR #25; no issue of its own)",
+ "INV-05": "issue #18: the writer emits the version and type as opcodes, the reader expects one-byte pushes (fix in draft PR #25)",
+ "INV-06": "issue #18, consequence of INV-05",
+ "VOL-06": "issue #18, consequence of INV-05",
+ "LOC-10": "found 2026-12-11, not filed: 'initializeexchangerates' writes exchange rates on the node that received the command only (related to issue #5)",
+ "LOC-11": "found 2026-12-11, not filed: 'updatecoinsupply' / 'updateusercount' write readiness on one node only (related to issue #5)",
+ "STA-06": "consequence of LOC-10 and LOC-11"
+}
