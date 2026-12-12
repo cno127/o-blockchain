@@ -98,6 +98,7 @@ BASE_SCRIPTS = [
     'feature_o_signing_commands.py',
     'feature_o_layer2_api.py',
     'feature_o_layer2_network.py',
+    'feature_o_testnet_gateway.py',
     'feature_o_flow_measurement.py',
     'feature_o_flow_network.py',
     'feature_o_flow_rpc_surface.py',

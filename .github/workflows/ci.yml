@@ -135,7 +135,12 @@ jobs:
             --combinedlogslen=99999999 \
             --timeout-factor="$TEST_RUNNER_TIMEOUT_FACTOR" \
             feature_o_databases.py \
-            feature_o_blockchain_sync.py
+            feature_o_blockchain_sync.py \
+            rpc_o_state_commands_removed.py \
+            feature_o_signing_commands.py \
+            feature_o_layer2_api.py \
+            feature_o_layer2_network.py \
+            feature_o_testnet_gateway.py
 
       - name: Full upstream functional suite (survey, non-blocking)
         if: github.event_name == 'workflow_dispatch' && inputs.full_functional
