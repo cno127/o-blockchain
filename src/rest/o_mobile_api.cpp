@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/o_stability.h>
 #include <rest/o_mobile_api.h>
 #include <rest/o_mobile_api_request.h>
 #include <rest.h>
@@ -406,7 +407,7 @@ bool rest_exchange_rate_current(const std::any& context, HTTPRequest* req, const
     
     double theoretical_rate = OMeasurement::g_measurement_system.GetTheoreticalExchangeRate(o_currency);
     double deviation = OMeasurement::g_measurement_system.CalculateStabilityDeviation(o_currency, avg_result->value);
-    bool is_stable = deviation <= 0.10; // 10% tolerance
+    bool is_stable = deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
     
     UniValue response(UniValue::VOBJ);
     response.pushKV("o_currency", o_currency);
@@ -468,7 +469,7 @@ bool rest_map_countries(const std::any& context, HTTPRequest* req, const std::st
         if (!avg_exchange.has_value()) continue;
         
         double deviation = OMeasurement::g_measurement_system.CalculateStabilityDeviation(o_currency, avg_exchange->value);
-        bool is_stable = deviation <= 0.10;
+        bool is_stable = deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
         
         if (is_stable) stable_count++;
         else unstable_count++;
@@ -780,7 +781,7 @@ bool rest_map_country(const std::any& context, HTTPRequest* req, const std::stri
     }
     
     double deviation = OMeasurement::g_measurement_system.CalculateStabilityDeviation(o_currency, avg_exchange->value);
-    bool is_stable = deviation <= 0.10;
+    bool is_stable = deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
     double volatility = OMeasurement::g_measurement_system.CalculateVolatility(OMeasurement::MeasurementType::EXCHANGE_RATE, o_currency, 7);
     
     UniValue response(UniValue::VOBJ);
@@ -1053,7 +1054,7 @@ bool rest_info_stability_status(const std::any& context, HTTPRequest* req, const
         if (avg.has_value()) {
             total++;
             double deviation = OMeasurement::g_measurement_system.CalculateStabilityDeviation(o_currency, avg->value);
-            if (deviation <= 0.10) {
+            if (deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD) {
                 stable++;
             } else {
                 unstable++;

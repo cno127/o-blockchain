@@ -172,10 +172,7 @@ CAmount StabilizationMining::CalculateVolumeDifference(const std::string& curren
     CAmount transaction_volume = GetTransactionVolumeInCurrency(currency, block);
     double exchange_rate_deviation = CalculateExchangeRateDeviation(currency);
 
-    // Floating point here is issue #6.
-    CAmount stabilization_coins = static_cast<CAmount>(
-        static_cast<double>(transaction_volume) * exchange_rate_deviation
-    );
+    CAmount stabilization_coins = MintForGap(transaction_volume, exchange_rate_deviation);
 
     LogPrintf("O Stabilization: Currency %s, Volume %d, Deviation %.3f, Coins %d\n",
               currency.c_str(), transaction_volume, exchange_rate_deviation, stabilization_coins);
@@ -291,12 +288,11 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         auto recipients = SelectRewardRecipients(recipient_count, currency, selection_seed);
         if (recipients.empty()) continue;
         
-        // Calculate amount per recipient based on total coins and recipient count
-        CAmount amount_per_recipient = currency_coins / static_cast<CAmount>(recipients.size());
-        
-        // Apply bounds checking
-        amount_per_recipient = std::max(StabilizationConfig::MIN_STABILIZATION_REWARD, 
-                                       std::min(amount_per_recipient, StabilizationConfig::MAX_STABILIZATION_REWARD));
+        // Pay the formula (decided 12 December 2026): the whole amount, no
+        // minimum or maximum per recipient, nothing dropped by the division.
+        const std::vector<CAmount> shares = SplitMint(currency_coins, recipients.size());
+        if (shares.empty()) continue;
+        recipients.resize(shares.size()); // fewer units than recipients: the first ones drawn are paid
         
         CMutableTransaction mtx;
         mtx.version = 2;
@@ -306,10 +302,10 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         // should be paid in the unstable currency (e.g., stabilizing OEUR → pay in OEUR).
         // When multi-currency transactions are fully integrated, this should use
         // CMultiCurrencyTxOut with the appropriate currency_id.
-        for (const auto& recipient : recipients) {
-            CScript reward_script = GetScriptForDestination(PKHash(recipient));
+        for (size_t i = 0; i < recipients.size(); ++i) {
+            CScript reward_script = GetScriptForDestination(PKHash(recipients[i]));
             CTxOut output;
-            output.nValue = amount_per_recipient;
+            output.nValue = shares[i];
             output.scriptPubKey = reward_script;
             mtx.vout.push_back(output);
         }
@@ -320,7 +316,7 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         StabilizationTransaction stab_record;
         stab_record.tx_id = tx.GetHash();
         stab_record.unstable_currency = currency;  // This is the O currency being stabilized (e.g., "OEUR")
-        stab_record.coins_created = amount_per_recipient * recipients.size();
+        stab_record.coins_created = currency_coins;
         stab_record.recipients = recipients;
         stab_record.block_height = height;
         stab_record.timestamp = GetTime();
@@ -328,8 +324,8 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         RecordStabilizationTransaction(stab_record);
         
         LogPrintf("O Stabilization: Created stabilization transaction - "
-                  "Currency: %s, Amount per recipient: %d, Recipients: %d\n",
-                  currency.c_str(), amount_per_recipient, static_cast<int>(recipients.size()));
+                  "Currency: %s, Total: %d, Recipients: %d\n",
+                  currency.c_str(), currency_coins, static_cast<int>(recipients.size()));
     }
     
     return stab_txs;
@@ -472,12 +468,12 @@ bool IsOOnlyCurrencyUnstable(const std::string& currency) {
     return g_currency_disappearance_handler.IsEmergencyStabilizationNeeded(currency);
 }
 
-CAmount GetOOnlyStabilizationAmount(const std::string& currency) {
+CAmount GetOOnlyStabilizationAmount(const std::string& currency, CAmount transaction_volume) {
     if (!IsOOnlyCurrencyUnstable(currency)) {
         return 0;
     }
     
-    return g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency);
+    return g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency, transaction_volume);
 }
 
 std::vector<std::string> GetUnstableOOnlyCurrencies() {

@@ -6,6 +6,7 @@
 #define BITCOIN_CONSENSUS_STABILIZATION_MINING_H
 
 #include <consensus/amount.h>
+#include <consensus/o_stability.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -71,12 +72,11 @@ struct CurrencyStabilityInfo {
 
 /** Stabilization Mining Configuration */
 namespace StabilizationConfig {
-    static constexpr double STABILITY_THRESHOLD = 0.10;        // 10% deviation threshold
+    // STABILITY_THRESHOLD (5%) is in consensus/o_stability.h
     static constexpr int UNSTABLE_TIME_RANGE = 144;            // ~1 day in blocks to confirm instability
     static constexpr int INACTIVE_TIME_RANGE = 144 * 30;       // ~30 days without exchange rates
     static constexpr int MIN_EXCHANGE_REPORTS = 10;            // Minimum exchange rate reports per day
-    static constexpr CAmount MIN_STABILIZATION_REWARD = 100;   // 1.00 O minimum per recipient
-    static constexpr CAmount MAX_STABILIZATION_REWARD = 10000; // 100.00 O maximum per recipient
+    // No minimum and no maximum per recipient: the mint pays the formula (12 December 2026).
     static constexpr int MIN_MEASUREMENTS_REQUIRED = 10;       // Minimum measurements for stability check
     // Note: No MAX_RECIPIENTS_PER_BLOCK - recipients determined by economic need
 }
@@ -268,7 +268,7 @@ CAmount CalculateExpectedStabilization(const CBlock& block, int height);
 bool IsOOnlyCurrencyUnstable(const std::string& currency);
 
 /** Get stabilization amount for O_ONLY currency */
-CAmount GetOOnlyStabilizationAmount(const std::string& currency);
+CAmount GetOOnlyStabilizationAmount(const std::string& currency, CAmount transaction_volume);
 
 /** Get list of unstable O_ONLY currencies */
 std::vector<std::string> GetUnstableOOnlyCurrencies();
