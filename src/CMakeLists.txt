@@ -150,6 +150,21 @@ if(WITH_ZMQ)
   add_subdirectory(zmq)
 endif()
 
+# O Layer 2 prototype: the shared multi-currency payment state (test value only).
+# Linked into the unit tests, and into the node for the test option -olayer2prototype
+# (off by default, refused on mainnet).
+add_library(o_layer2 STATIC EXCLUDE_FROM_ALL
+  o_layer2/op_auth.cpp
+  o_layer2/payment_state.cpp
+  o_layer2/service.cpp
+)
+target_link_libraries(o_layer2
+  PRIVATE
+    core_interface
+    bitcoin_consensus
+    bitcoin_crypto
+)
+
 # Home for common functionality shared by different executables and libraries.
 # Similar to `bitcoin_util` library, but higher-level.
 add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
@@ -337,6 +352,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/o_measurement_readiness_rpc.cpp
   rpc/o_user_verification_rpc.cpp
   rpc/o_currency_rpc.cpp
+  rpc/o_layer2_rpc.cpp
          # rpc/o_currency_lifecycle_rpc.cpp  # Temporarily disabled due to RPC API changes
          # rpc/o_brightid_rpc.cpp  # Temporarily disabled due to RPC API changes
   rpc/output_script.cpp
@@ -363,6 +379,7 @@ target_link_libraries(bitcoin_node
   PRIVATE
     core_interface
     bitcoin_common
+    o_layer2
     bitcoin_util
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
     leveldb
