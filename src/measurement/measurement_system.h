@@ -11,6 +11,7 @@
 #include <consensus/amount.h>
 #include <serialize.h>
 
+#include <cmath>
 #include <map>
 #include <vector>
 #include <optional>
@@ -18,6 +19,19 @@
 #include <set>
 
 namespace OMeasurement {
+
+/** The one scale of a water price.
+ *
+ *  A stored water price is in millionths of the fiat unit: 1.50 dollars is
+ *  1,500,000. It is the scale a water price transaction carries, so a price
+ *  goes from a transaction to the record unchanged.
+ *
+ *  Every average of water prices is in fiat units (1.50), which is also the
+ *  scale of an exchange rate. A water price and an exchange rate can be
+ *  compared only in that form: use WaterPriceToFiat on a stored price. */
+inline constexpr int64_t WATER_PRICE_UNITS{1'000'000};
+inline double WaterPriceToFiat(int64_t stored_price) { return static_cast<double>(stored_price) / WATER_PRICE_UNITS; }
+inline int64_t WaterPriceFromFiat(double fiat_price) { return std::llround(fiat_price * WATER_PRICE_UNITS); }
 
 /** Measurement Type Enumeration */
 enum class MeasurementType : uint8_t {
@@ -88,10 +102,10 @@ struct WaterPriceMeasurement {
     uint256 measurement_id;
     CPubKey submitter;
     std::string currency_code;       // USD, EUR, JPY, etc.
-    int64_t price;                   // Price in smallest unit (cents, etc.) FOR THE CONTAINER
+    int64_t price;                   // Price FOR THE CONTAINER, in millionths of the fiat unit (WATER_PRICE_UNITS)
     double volume;                   // Volume of container (e.g., 1.0, 0.95, 33.8)
     std::string volume_unit;         // Unit: "L", "ml", "fl oz", etc.
-    int64_t price_per_liter;         // Calculated price per liter (pro-rated)
+    int64_t price_per_liter;         // Price per liter (pro-rated), same scale as `price`
     std::string location;            // Geographic location (for offline measurements)
     std::string source_url;          // Source URL (for online measurements)
     std::string proof_image_hash;    // IPFS or SHA256 hash of proof image

@@ -14,6 +14,7 @@
 #include <chainparams.h>
 #include <consensus/o_block_undo.h>
 #include <consensus/o_brightid_db.h>
+#include <consensus/o_tx_validation.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/validation.h>
 #include <measurement/measurement_system.h>
@@ -21,6 +22,7 @@
 #include <node/miner.h>
 #include <pow.h>
 #include <primitives/block.h>
+#include <primitives/o_transactions.h>
 #include <script/script.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
@@ -30,6 +32,8 @@
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <cmath>
 
 #include <map>
 #include <memory>
@@ -86,7 +90,8 @@ struct OMonetaryStateSetup : public RegTestingSetup {
         return out;
     }
 
-    //! Five water prices in USD and five OUSD -> USD rates, all dated `when`.
+    //! Five water prices in USD (stored scale: millionths) and five OUSD -> USD
+    //! rates (plain numbers), all dated `when`.
     void AddMeasurements(int64_t water_price, double rate, int64_t when)
     {
         for (int i = 0; i < 5; ++i) {
@@ -104,6 +109,32 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             e.exchange_rate = rate;
             e.timestamp = when;
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
+        }
+    }
+
+    //! Five water prices and five OUSD -> USD rates as transactions carry them
+    //! (both in millionths), turned into records the way block processing does.
+    void AddFromTransactions(int64_t price_carried, int64_t rate_carried, int64_t when)
+    {
+        for (int i = 0; i < 5; ++i) {
+            OTransactions::CWaterPriceMeasurementData w;
+            w.currency_code = "USD";
+            w.price = price_carried;
+            w.timestamp = when - i; // distinct records
+            w.invite_id = uint256{m_next_id++};
+            w.proof_type = "url";
+            w.proof_data = "https://example.org/water-1l";
+            const auto water{OConsensus::WaterPriceRecordFromTx(w, /*height=*/1)};
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(water.measurement_id, water));
+            OTransactions::CExchangeRateMeasurementData e;
+            e.from_currency = "OUSD";
+            e.to_currency = "USD";
+            e.exchange_rate = rate_carried;
+            e.timestamp = when - i;
+            e.invite_id = uint256{m_next_id++};
+            e.proof_data = "https://example.org/ousd-usd";
+            const auto rate{OConsensus::ExchangeRateRecordFromTx(e, /*height=*/1)};
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.measurement_id, rate));
         }
     }
 
@@ -173,8 +204,8 @@ BOOST_AUTO_TEST_CASE(connect_then_disconnect_returns_to_start)
 {
     const uint256 identity_start{OConsensus::g_brightid_db->GetStateHash()};
 
-    // Block 4: water at 100, OUSD at 100 = on target.
-    AddMeasurements(100, 100.0, TipTime() - 10);
+    // Block 4: water at 1.50 dollars (stored 1,500,000), OUSD at 1.50 = on target.
+    AddMeasurements(1'500'000, 1.5, TipTime() - 10);
     BOOST_CHECK(State().empty()); // measurements alone change nothing
     const auto block4{NewBlock()};
     BOOST_REQUIRE(Submit(block4));
@@ -187,8 +218,8 @@ BOOST_AUTO_TEST_CASE(connect_then_disconnect_returns_to_start)
     BOOST_CHECK(!stored4.empty());
     BOOST_CHECK(OConsensus::g_brightid_db->ReadBlockJournal(block4->GetHash()).has_value());
 
-    // Block 5: five more rates at 200 move the average to 150 = 50% away.
-    AddMeasurements(100, 200.0, TipTime() - 5);
+    // Block 5: five more rates at 3.00 move the average to 2.25 = 50% away.
+    AddMeasurements(1'500'000, 3.0, TipTime() - 5);
     BOOST_REQUIRE(Submit(NewBlock()));
     const auto at5{g_stabilization_mining.GetStabilityStatus("OUSD")};
     BOOST_REQUIRE(at5.has_value());
@@ -220,7 +251,7 @@ BOOST_AUTO_TEST_CASE(connect_then_disconnect_returns_to_start)
 // A restart (memory lost, database kept) gives the same state.
 BOOST_AUTO_TEST_CASE(restart_keeps_the_state)
 {
-    AddMeasurements(100, 150.0, TipTime() - 10);
+    AddMeasurements(1'500'000, 2.25, TipTime() - 10);
     BOOST_REQUIRE(Submit(NewBlock()));
     const std::string before{State()};
     BOOST_REQUIRE(!before.empty());
@@ -237,7 +268,7 @@ BOOST_AUTO_TEST_CASE(restart_keeps_the_state)
 // A block that is only tested, and a block that is refused, change nothing.
 BOOST_AUTO_TEST_CASE(tested_or_refused_block_changes_nothing)
 {
-    AddMeasurements(100, 150.0, TipTime() - 10);
+    AddMeasurements(1'500'000, 2.25, TipTime() - 10);
     const uint256 identity_before{OConsensus::g_brightid_db->GetStateHash()};
     {
         const auto block{NewBlock()};
@@ -261,7 +292,7 @@ BOOST_AUTO_TEST_CASE(tested_or_refused_block_changes_nothing)
 BOOST_AUTO_TEST_CASE(window_ends_at_block_time_not_at_the_clock)
 {
     const int64_t tip_time{TipTime()};
-    AddMeasurements(100, 150.0, tip_time - 10);
+    AddMeasurements(1'500'000, 2.25, tip_time - 10);
     SetMockTime(tip_time + 30 * 24 * 60 * 60);
     // The clock-based average, as the commands compute it, finds nothing now.
     BOOST_CHECK(!OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidence("USD", 7).has_value());
@@ -272,7 +303,7 @@ BOOST_AUTO_TEST_CASE(window_ends_at_block_time_not_at_the_clock)
     const std::string state_a{State()};
 
     // Rates dated one hour after the next block's time do not move its state...
-    AddMeasurements(100, 100.0, tip_time + 120 + 3600);
+    AddMeasurements(1'500'000, 1.5, tip_time + 120 + 3600);
     BOOST_REQUIRE(Submit(NewBlock(/*block_time=*/tip_time + 120)));
     const auto next{g_stabilization_mining.GetStabilityStatus("OUSD")};
     BOOST_REQUIRE(next.has_value());
@@ -286,6 +317,81 @@ BOOST_AUTO_TEST_CASE(window_ends_at_block_time_not_at_the_clock)
     InvalidateTip();
     InvalidateTip();
     BOOST_CHECK_EQUAL(State(), state_a);
+}
+
+// One scale. A water price and an exchange rate carried by transactions with
+// real figures: water at 1.50 dollars and 1 OUSD trading at 1.50 dollars is a
+// stable currency; trading at 1.20 it is 20% away, not 100%.
+BOOST_AUTO_TEST_CASE(a_price_and_a_rate_from_transactions_are_compared_on_one_scale)
+{
+    AddFromTransactions(/*price 1.50*/ 1'500'000, /*rate 1.50*/ 1'500'000, TipTime() - 10);
+    BOOST_REQUIRE(Submit(NewBlock()));
+    const auto on_target{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(on_target.has_value());
+    BOOST_CHECK(on_target->IsStable());
+    BOOST_CHECK(std::abs(on_target->expected_water_price - 1.5) < 1e-9);
+    BOOST_CHECK(std::abs(on_target->observed_exchange_rate - 1.5) < 1e-9);
+    BOOST_CHECK(on_target->stability_ratio < 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(the_gap_is_the_real_gap)
+{
+    AddFromTransactions(/*price 1.50*/ 1'500'000, /*rate 1.20*/ 1'200'000, TipTime() - 10);
+    BOOST_REQUIRE(Submit(NewBlock()));
+    const auto off{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(off.has_value());
+    BOOST_CHECK(off->IsUnstable());
+    BOOST_CHECK_MESSAGE(std::abs(off->stability_ratio - 0.20) < 1e-9, "gap is " + std::to_string(off->stability_ratio) + ", expected 0.20");
+}
+
+// The same price gives the same record whichever way it arrives, and every
+// average is in fiat units.
+BOOST_AUTO_TEST_CASE(one_scale_for_every_way_in_and_every_average)
+{
+    using namespace OMeasurement;
+    BOOST_CHECK_EQUAL(WATER_PRICE_UNITS, 1'000'000);
+    // Entered by a command as 1.50: the record a transaction carrying 1,500,000 gives.
+    OTransactions::CWaterPriceMeasurementData carried;
+    carried.currency_code = "USD";
+    carried.price = 1'500'000;
+    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1).price, WaterPriceFromFiat(1.50));
+    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1).price_per_liter, WaterPriceFromFiat(1.50));
+    // Rounded, not cut (1.15 * 100 was stored as 114).
+    BOOST_CHECK_EQUAL(WaterPriceFromFiat(1.15), 1'150'000);
+    BOOST_CHECK_EQUAL(WaterPriceFromFiat(0.29), 290'000);
+    BOOST_CHECK_EQUAL(WaterPriceFromFiat(2.05), 2'050'000);
+    BOOST_CHECK(std::abs(WaterPriceToFiat(1'150'000) - 1.15) < 1e-12);
+    // A rate carried as 1,200,000 is kept as 1.2.
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.exchange_rate = 1'200'000;
+    BOOST_CHECK(std::abs(OConsensus::ExchangeRateRecordFromTx(rate, 1).exchange_rate - 1.2) < 1e-12);
+
+    const int64_t now{TipTime()};
+    SetMockTime(now);
+    AddFromTransactions(1'500'000, 1'500'000, now - 10);
+    const auto with_confidence{g_measurement_system.GetAverageWaterPriceWithConfidenceAt("USD", 7, now)};
+    BOOST_REQUIRE(with_confidence.has_value());
+    BOOST_CHECK(std::abs(with_confidence->value - 1.5) < 1e-9);
+    const auto plain{g_measurement_system.GetAverageWaterPrice("USD", 7)};
+    BOOST_REQUIRE(plain.has_value());
+    BOOST_CHECK(std::abs(*plain - 1.5) < 1e-9);
+    // The plausibility range of a new price is around 1.50, in the unit of the
+    // value it is given: 1.50 is inside, 150 (the same price in cents) is not.
+    double deviation{0};
+    BOOST_CHECK(g_measurement_system.ValidateGaussianRange(MeasurementType::WATER_PRICE, "USD", 1.5, deviation));
+    const auto range{g_measurement_system.GetGaussianRange(MeasurementType::WATER_PRICE, "USD")};
+    BOOST_CHECK(range.first <= 1.5 && 1.5 <= range.second);
+    BOOST_CHECK(range.second < 150.0);
+    // A new record at the same price passes the automatic range check.
+    OTransactions::CWaterPriceMeasurementData next;
+    next.currency_code = "USD";
+    next.price = 1'500'000;
+    next.proof_type = "url";
+    next.proof_data = "https://example.org/water-1l";
+    next.timestamp = now;
+    const auto checked{g_measurement_system.PerformAutomatedValidation(OConsensus::WaterPriceRecordFromTx(next, 1))};
+    BOOST_CHECK(checked.result != AutomatedValidationResult::FAILED_GAUSSIAN);
+    SetMockTime(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
