@@ -72,35 +72,41 @@ class OFlowStabilization(BitcoinTestFramework):
         flow.check("STA-03", "every node reports the same O state before any local command",
                    lambda: same_on_all(n, o_state))
 
-        def init_rates_one_node():
-            r = n[0].initializeexchangerates()
-            flow.fact("initializeexchangerates", {k: r[k] for k in ("initialized_count", "status") if k in r})
-            self.generate(n[0], 3)
+        def state_commands_are_gone():
+            # The three commands that wrote monetary state on one node only were removed
+            # (decision recorded on issue #5). Each must answer "Method not found" on every node.
+            gone = {}
+            for name, args in (("initializeexchangerates", []), ("updatecoinsupply", ["OUSD", "1000000"]),
+                               ("updateusercount", ["OUSD", 5000])):
+                for x in n:
+                    reply = answer(lambda x=x, name=name, args=args: getattr(x, name)(*args))
+                    expect(isinstance(reply, str) and "Method not found" in reply,
+                           f"'{name}' still answers on a node: {reply}")
+                gone[name] = "Method not found"
+            flow.fact("removed_commands", gone)
+            # Twin check: a command that was kept still answers, so the check above cannot pass on a dead node.
+            expect(isinstance(n[0].getfullyreadycurrencies(), (list, dict)), "'getfullyreadycurrencies' no longer answers")
+            return "the three commands are absent on every node, a kept command answers"
+        flow.check("LOC-10", "the commands that wrote monetary state on one node only are gone on every node",
+                   state_commands_are_gone)
+
+        def still_agree():
+            blocks = self.generate(n[0], 8)
+            self.sync_all()
+            expect(same_on_all(n, lambda x: x.getbestblockhash()) == blocks[-1], "the nodes do not share the same tip")
             for c in CURRENCIES:
                 same_answer_on_all(n, lambda x, c=c: x.getexchangeratestatus(c, c[1:]))
-            same_on_all(n, o_state)
-            return "nodes still agree on exchange rates and O state"
-        flow.check("LOC-10", "after 'initializeexchangerates' on one node, all nodes still agree on the rates",
-                   init_rates_one_node)
-
-        def local_supply_and_users():
-            flow.fact("updatecoinsupply_answer", answer(lambda: n[0].updatecoinsupply("OUSD", "1000000")))
-            flow.fact("updateusercount_answer", answer(lambda: n[0].updateusercount("OUSD", 5000)))
-            blocks = self.generate(n[0], 5)
-            self.sync_all()
-            expect(same_on_all(n, lambda x: x.getbestblockhash()) == blocks[-1],
-                   "the other nodes did not accept the blocks mined by the node that was told a supply and a user count")
-            for c in CURRENCIES:
                 same_answer_on_all(n, lambda x, c=c: x.getstabilitystatus(c))
                 same_answer_on_all(n, lambda x, c=c: x.getreadinessstatus(c))
             same_answer_on_all(n, lambda x: x.getfullyreadycurrencies())
-            return "blocks accepted everywhere and same stability status"
-        flow.check("LOC-11", "after 'updatecoinsupply' and 'updateusercount' on one node, all nodes agree on blocks and status",
-                   local_supply_and_users)
+            same_on_all(n, o_state)
+            return "8 more blocks: same tip, rates, stability and readiness on every node"
+        flow.check("LOC-11", "with no hand-written state, all nodes agree on blocks, rates and status",
+                   still_agree)
 
         def window():
-            # 144 blocks of instability trigger a mint. Mine 150 on the node that holds the local values
-            # and check that the two other nodes accept every block.
+            # Mine 150 blocks, past the 144-block stabilization window, and check that the two
+            # other nodes accept every block.
             self.generate(n[0], 150)
             tip = same_on_all(n, lambda x: x.getbestblockhash())
             same_on_all(n, lambda x: x.gettxoutsetinfo()["hash_serialized_3"])
