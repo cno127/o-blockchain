@@ -1015,24 +1015,27 @@ CAmount MeasurementSystem::CalculateReward(MeasurementType type, double user_rep
 
 size_t MeasurementSystem::GetTotalMeasurementCount() const
 {
-    // Use statistics counter instead of RAM map size
-    return m_stats.total_measurements_received;
+    // What is stored: the same on every node that holds the same chain.
+    if (!g_measurement_db) return 0;
+    return g_measurement_db->GetWaterPriceCount() + g_measurement_db->GetExchangeRateCount();
 }
 
 std::map<std::string, int> MeasurementSystem::GetMeasurementStatistics() const
 {
     std::map<std::string, int> stats;
-    // TODO: Query database for actual counts
-    // For now, use statistics counters
-    auto water_it = m_stats.measurements_by_type.find(MeasurementType::WATER_PRICE);
-    stats["total_water_prices"] = (water_it != m_stats.measurements_by_type.end()) ? water_it->second : 0;
+    // Counts of what is stored: the same on every node that holds the same
+    // chain, and the same after a restart. (They were counters kept in memory
+    // that block processing never raised.)
+    const int water = g_measurement_db ? static_cast<int>(g_measurement_db->GetWaterPriceCount()) : 0;
+    const int rates = g_measurement_db ? static_cast<int>(g_measurement_db->GetExchangeRateCount()) : 0;
+    stats["total_water_prices"] = water;
+    stats["total_exchange_rates"] = rates;
+    stats["total_invites"] = g_measurement_db ? static_cast<int>(g_measurement_db->GetInviteCount()) : 0;
+    stats["measurements_received"] = water + rates;
     
-    auto exchange_it = m_stats.measurements_by_type.find(MeasurementType::EXCHANGE_RATE);
-    stats["total_exchange_rates"] = (exchange_it != m_stats.measurements_by_type.end()) ? exchange_it->second : 0;
-    
-    stats["total_urls"] = m_validated_urls.size();  // URLs still use RAM for now
+    // Still kept in this node's memory only, since it started:
+    stats["total_urls"] = m_validated_urls.size();
     stats["invites_sent"] = m_stats.total_invites_sent;
-    stats["measurements_received"] = m_stats.total_measurements_received;
     stats["validations"] = m_stats.total_validations;
     
     return stats;
