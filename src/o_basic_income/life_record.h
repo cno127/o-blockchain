@@ -25,22 +25,28 @@
  *       first month whose first day the person was alive (the birth month for
  *       a birth on day 1, the next month otherwise). Every rule of accrual.h
  *       depends on the birth date through that number only, so the day of
- *       birth does not have to be published.
+ *       birth is not published. (decided 12 December 2026: month, not date)
  *  R10  A verified period starts at the time the event is accepted, never at
  *       a time claimed inside it: a late registration cannot be backdated.
  *  R11  A verification accepted while a period is open, or at the very second
  *       it ends, extends that period to the later of the two end times. One
  *       accepted after the end opens a new period; the gap is not paid.
- *  R12  An end event (death, or liveness lost) closes the open period at the
- *       time it is accepted. It cannot reach into the past.
+ *  R12  An end event (liveness lost, verification withdrawn) closes the open
+ *       period at the time it is accepted. It cannot reach into the past. A
+ *       later verification opens a new period.
  *  R13  Events are applied in time order: one older than the last accepted
  *       event is refused.
  *  R14  A month is paid when the person is verified at 00:00:00 UTC of its
  *       first day.
+ *  R15  A death is final. It closes the open period at the time it is
+ *       accepted, it can be recorded when no period is open, and every later
+ *       event on the record is refused: no verification reopens the payments.
+ *       (decided 12 December 2026: a death cannot be undone)
  *
- * Who may issue an end event, and on what evidence, is the liveness protocol
- * (for now a mix of social validation): not in this file. Nothing here makes
- * a death final: a later verification opens a new period.
+ * Who may issue an end event or a death, and on what evidence, is the liveness
+ * protocol (for now a mix of social validation): not in this file. Because a
+ * death is final, the evidence it asks for is the safeguard against a wrong
+ * declaration.
  */
 namespace OBasicIncome {
 
@@ -71,6 +77,7 @@ struct LifeRecord {
     std::string birth_currency;      //!< fixed for life
     std::vector<TimeSpan> verified;  //!< in time order, not overlapping
     int64_t last_event{MIN_TIME};    //!< time of the last accepted event
+    bool deceased{false};            //!< rule R15; the death is then the last event
 
     friend bool operator==(const LifeRecord& a, const LifeRecord& b) = default;
 };
@@ -82,6 +89,7 @@ enum class RecordCheck {
     BAD_SPAN,           //!< a time out of range, or until not after from
     SPANS_NOT_ORDERED,
     BAD_LAST_EVENT,     //!< out of range, or before the start of the last period
+    BAD_DEATH,          //!< deceased, with a period that runs past the death
 };
 
 RecordCheck CheckRecord(const LifeRecord& r);
@@ -92,6 +100,7 @@ enum class Applied {
     BAD_PERIOD,     //!< the end is not after the start
     OUT_OF_ORDER,   //!< older than the last accepted event (rule R13)
     NOT_VERIFIED,   //!< nothing to end: no period is open at that time
+    DECEASED,       //!< a death is recorded: the record takes no more events (rule R15)
 };
 
 /** A verification accepted at time `at`, valid until `until` (MAX_TIME = no end).
@@ -101,6 +110,10 @@ Applied ApplyVerified(LifeRecord& r, int64_t at, int64_t until);
 /** The end of the open period, accepted at time `at`.
  *  The record is unchanged unless the answer is OK. */
 Applied ApplyEnded(LifeRecord& r, int64_t at);
+
+/** A death, accepted at time `at` (rule R15). Final.
+ *  The record is unchanged unless the answer is OK. */
+Applied ApplyDeath(LifeRecord& r, int64_t at);
 
 /** True when time t lies inside a verified period. */
 bool IsVerifiedAt(const LifeRecord& r, int64_t t);

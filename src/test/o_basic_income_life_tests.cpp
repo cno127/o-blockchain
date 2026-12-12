@@ -194,11 +194,89 @@ BOOST_AUTO_TEST_CASE(an_end_event_stops_the_payments)
     BOOST_CHECK(ApplyEnded(r, end + DAY) == Applied::NOT_VERIFIED);
     BOOST_CHECK(r == before);
 
-    // Nothing makes the end final here: a later verification opens a new period.
+    // An end that is not a death is not final: a later verification opens a new period.
+    BOOST_CHECK(!r.deceased);
     BOOST_CHECK(ApplyVerified(r, end + 30 * DAY, MAX_TIME) == Applied::OK);
     BOOST_CHECK_EQUAL(r.verified.size(), 2U);
     BOOST_CHECK(!PaymentFor(r, MonthOf(2027, 3)).due);
     BOOST_CHECK(PaymentFor(r, MonthOf(2027, 4)).due);
+}
+
+BOOST_AUTO_TEST_CASE(a_death_is_final)
+{
+    LifeRecord r{Record(1990, 6, 10)};
+    BOOST_CHECK(ApplyVerified(r, T_2026_12_12, MAX_TIME) == Applied::OK);
+    // The death is accepted on 15 February 2027.
+    const int64_t death{T_2027_02_01 + 14 * DAY};
+    BOOST_CHECK(ApplyDeath(r, death) == Applied::OK);
+    BOOST_CHECK(r.deceased);
+    BOOST_REQUIRE_EQUAL(r.verified.size(), 1U);
+    BOOST_CHECK((r.verified[0] == TimeSpan{T_2026_12_12, death}));
+    BOOST_CHECK_EQUAL(r.last_event, death);
+    BOOST_CHECK(CheckRecord(r) == RecordCheck::OK);
+    BOOST_CHECK(PaymentFor(r, MonthOf(2027, 2)).due);
+    BOOST_CHECK(!PaymentFor(r, MonthOf(2027, 3)).due);
+
+    // No event is accepted after it, whatever its time, and the record does not move.
+    const LifeRecord after_death{r};
+    BOOST_CHECK(ApplyVerified(r, death + 30 * DAY, MAX_TIME) == Applied::DECEASED);
+    BOOST_CHECK(ApplyVerified(r, death, MAX_TIME) == Applied::DECEASED);
+    BOOST_CHECK(ApplyVerified(r, T_2027_01_01, MAX_TIME) == Applied::DECEASED);
+    BOOST_CHECK(ApplyEnded(r, death + DAY) == Applied::DECEASED);
+    BOOST_CHECK(ApplyEnded(r, T_2027_01_01) == Applied::DECEASED);
+    BOOST_CHECK(ApplyDeath(r, death + DAY) == Applied::DECEASED);
+    BOOST_CHECK(ApplyDeath(r, death) == Applied::DECEASED);
+    BOOST_CHECK(r == after_death);
+    BOOST_CHECK(!PaymentFor(r, MonthOf(2027, 4)).due);
+    BOOST_CHECK(!PaymentFor(r, MonthOf(2060, 1)).due);
+    // January and February 2027: two payments of 700 O, for ever.
+    BOOST_CHECK_EQUAL(StatementAt(ToPerson(r), MonthOf(2060, 1)).total_issued, 140000);
+}
+
+BOOST_AUTO_TEST_CASE(a_death_recorded_while_no_period_is_open)
+{
+    // Verified until 22 January 2027, lapsed, death accepted on 1 March 2027.
+    LifeRecord r{Record(1990, 6, 10)};
+    BOOST_CHECK(ApplyVerified(r, T_2026_12_12, T_2027_02_01 - 10 * DAY) == Applied::OK);
+    BOOST_CHECK(ApplyDeath(r, T_2027_03_01) == Applied::OK);
+    BOOST_CHECK(r.deceased);
+    BOOST_REQUIRE_EQUAL(r.verified.size(), 1U);
+    BOOST_CHECK_EQUAL(r.verified[0].until, T_2027_02_01 - 10 * DAY); // the past period is untouched
+    BOOST_CHECK(CheckRecord(r) == RecordCheck::OK);
+    BOOST_CHECK(ApplyVerified(r, T_2027_03_01 + DAY, MAX_TIME) == Applied::DECEASED);
+    BOOST_CHECK(!PaymentFor(r, MonthOf(2027, 4)).due);
+
+    // A death on a record that was never verified: accepted, and final too.
+    LifeRecord never{Record(1990, 6, 10)};
+    BOOST_CHECK(ApplyDeath(never, T_2027_01_01) == Applied::OK);
+    BOOST_CHECK(never.verified.empty());
+    BOOST_CHECK(CheckRecord(never) == RecordCheck::OK);
+    BOOST_CHECK(ApplyVerified(never, T_2027_02_01, MAX_TIME) == Applied::DECEASED);
+}
+
+BOOST_AUTO_TEST_CASE(a_death_cannot_reach_into_the_past)
+{
+    LifeRecord r{Record(1990, 6, 10)};
+    BOOST_CHECK(ApplyVerified(r, T_2026_12_12, MAX_TIME) == Applied::OK);
+    BOOST_CHECK(ApplyVerified(r, T_2027_03_01, MAX_TIME) == Applied::OK); // last event: 1 March 2027
+    const LifeRecord before{r};
+    BOOST_CHECK(ApplyDeath(r, T_2027_01_01) == Applied::OUT_OF_ORDER);
+    BOOST_CHECK(ApplyDeath(r, -1) == Applied::BAD_TIME);
+    BOOST_CHECK(ApplyDeath(r, MAX_TIME + 1) == Applied::BAD_TIME);
+    BOOST_CHECK(r == before);
+    BOOST_CHECK(!r.deceased);
+    // At the time of the last event itself: accepted. 1 March is then not paid.
+    BOOST_CHECK(ApplyDeath(r, T_2027_03_01) == Applied::OK);
+    BOOST_CHECK(PaymentFor(r, MonthOf(2027, 2)).due);
+    BOOST_CHECK(!PaymentFor(r, MonthOf(2027, 3)).due);
+
+    // A death at the second the only period started leaves no period.
+    LifeRecord r2{Record(1990, 6, 10)};
+    BOOST_CHECK(ApplyVerified(r2, T_2027_01_01, MAX_TIME) == Applied::OK);
+    BOOST_CHECK(ApplyDeath(r2, T_2027_01_01) == Applied::OK);
+    BOOST_CHECK(r2.verified.empty());
+    BOOST_CHECK(r2.deceased);
+    BOOST_CHECK(CheckRecord(r2) == RecordCheck::OK);
 }
 
 BOOST_AUTO_TEST_CASE(an_end_cannot_reach_into_the_past)
@@ -279,6 +357,16 @@ BOOST_AUTO_TEST_CASE(record_checks)
     BOOST_CHECK(CheckRecord(r) == RecordCheck::BAD_LAST_EVENT);
     r.last_event = -1;
     BOOST_CHECK(CheckRecord(r) == RecordCheck::BAD_LAST_EVENT);
+
+    // A record marked deceased may not hold a period that runs past the death.
+    r.verified = {{10, 20}, {20, 30}};
+    r.last_event = 25;
+    r.deceased = true;
+    BOOST_CHECK(CheckRecord(r) == RecordCheck::BAD_DEATH);
+    r.last_event = 30;
+    BOOST_CHECK(CheckRecord(r) == RecordCheck::OK);
+    r.last_event = 40;
+    BOOST_CHECK(CheckRecord(r) == RecordCheck::OK);
 }
 
 BOOST_AUTO_TEST_CASE(a_child_registered_at_birth)

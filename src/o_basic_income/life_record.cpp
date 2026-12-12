@@ -34,6 +34,22 @@ Date FirstMidnightAtOrAfter(int64_t t)
     return DateOfUnixTime((t + DAY - 1) / DAY * DAY);
 }
 
+/** True when the last period is still running at time `at` (at is not before the last event). */
+bool HasOpenPeriodAt(const LifeRecord& r, int64_t at)
+{
+    return !r.verified.empty() && at < r.verified.back().until;
+}
+
+/** Ends the last period at time `at`; at is not before its start. */
+void CloseOpenPeriod(LifeRecord& r, int64_t at)
+{
+    if (at <= r.verified.back().from) {
+        r.verified.pop_back(); // ended at the second it started: no period at all
+    } else {
+        r.verified.back().until = at;
+    }
+}
+
 } // namespace
 
 MonthIndex FirstMonthOf(const Date& birth)
@@ -58,6 +74,7 @@ RecordCheck CheckRecord(const LifeRecord& r)
     }
     if (!IsValidTime(r.last_event)) return RecordCheck::BAD_LAST_EVENT;
     if (!r.verified.empty() && r.last_event < r.verified.back().from) return RecordCheck::BAD_LAST_EVENT;
+    if (r.deceased && !r.verified.empty() && r.verified.back().until > r.last_event) return RecordCheck::BAD_DEATH;
     return RecordCheck::OK;
 }
 
@@ -65,6 +82,7 @@ Applied ApplyVerified(LifeRecord& r, int64_t at, int64_t until)
 {
     if (!IsValidTime(at) || !IsValidTime(until)) return Applied::BAD_TIME;
     if (until <= at) return Applied::BAD_PERIOD;
+    if (r.deceased) return Applied::DECEASED;
     if (at < r.last_event) return Applied::OUT_OF_ORDER;
     if (!r.verified.empty() && at <= r.verified.back().until) {
         // Rule R11: still open, or ending at this very second.
@@ -79,14 +97,21 @@ Applied ApplyVerified(LifeRecord& r, int64_t at, int64_t until)
 Applied ApplyEnded(LifeRecord& r, int64_t at)
 {
     if (!IsValidTime(at)) return Applied::BAD_TIME;
+    if (r.deceased) return Applied::DECEASED;
     if (at < r.last_event) return Applied::OUT_OF_ORDER;
-    if (r.verified.empty() || at >= r.verified.back().until) return Applied::NOT_VERIFIED;
-    // at >= last_event >= the start of the last period.
-    if (at <= r.verified.back().from) {
-        r.verified.pop_back(); // ended at the second it started: no period at all
-    } else {
-        r.verified.back().until = at;
-    }
+    if (!HasOpenPeriodAt(r, at)) return Applied::NOT_VERIFIED;
+    CloseOpenPeriod(r, at);
+    r.last_event = at;
+    return Applied::OK;
+}
+
+Applied ApplyDeath(LifeRecord& r, int64_t at)
+{
+    if (!IsValidTime(at)) return Applied::BAD_TIME;
+    if (r.deceased) return Applied::DECEASED;
+    if (at < r.last_event) return Applied::OUT_OF_ORDER;
+    if (HasOpenPeriodAt(r, at)) CloseOpenPeriod(r, at);
+    r.deceased = true;
     r.last_event = at;
     return Applied::OK;
 }
