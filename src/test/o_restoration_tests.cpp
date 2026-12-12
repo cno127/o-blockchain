@@ -132,6 +132,14 @@ BOOST_AUTO_TEST_CASE(terms_and_budget_checks)
     t = TreeTerms();
     t.validation_points = 0;
     BOOST_CHECK(!CheckTerms(t));
+    // One confirmation alone is never enough: two points at least.
+    t.validation_points = 1;
+    BOOST_CHECK(!CheckTerms(t));
+    BOOST_CHECK_EQUAL(MIN_VALIDATION_POINTS, 2);
+    t.validation_points = MIN_VALIDATION_POINTS;
+    BOOST_CHECK(CheckTerms(t));
+    t.validation_points = 3;
+    BOOST_CHECK(CheckTerms(t));
     t.validation_points = MAX_VALIDATION_POINTS;
     BOOST_CHECK(CheckTerms(t));
     t.validation_points = MAX_VALIDATION_POINTS + 1;
@@ -276,21 +284,21 @@ BOOST_AUTO_TEST_CASE(rounding_is_down_twice)
     t.category = PLASTIC;
     t.price_per_unit = 333;
     t.stage_shares = {3333, 3333, 3334};
-    t.validation_points = 1;
+    t.validation_points = 2;
     Budget b{MakeBudget(PLASTIC, 100)};
     Contract c;
     BOOST_REQUIRE(Accept(b, t, "OVES", 7, 10, 1000, c) == Result::OK);
     BOOST_REQUIRE(SubmitClaim(c, 7, 20) == Result::OK);
-    Outcome o{Validate(c, b, 0, true, 7, Rate{3, 7}, 30)};
+    Outcome o{ConfirmAll(c, b, 7, Rate{3, 7}, 30)};
     BOOST_CHECK(o.paid);
     BOOST_CHECK_EQUAL(o.amount_reference, 776);
     BOOST_CHECK_EQUAL(o.amount, 332);
     BOOST_REQUIRE(SubmitClaim(c, 7, 40) == Result::OK);
-    o = Validate(c, b, 0, true, 7, Rate{3, 7}, 50);
+    o = ConfirmAll(c, b, 7, Rate{3, 7}, 50);
     BOOST_CHECK_EQUAL(o.amount_reference, 776);
     // Last stage, 33.34%: 2,331 x 3,334 / 10,000 = 777.1 -> 777; x 3 / 7 = 333.
     BOOST_REQUIRE(SubmitClaim(c, 7, 60) == Result::OK);
-    o = Validate(c, b, 0, true, 7, Rate{3, 7}, 70);
+    o = ConfirmAll(c, b, 7, Rate{3, 7}, 70);
     BOOST_CHECK_EQUAL(o.amount_reference, 777);
     BOOST_CHECK_EQUAL(o.amount, 333);
     // Paid in total: 2,329 of a price of 2,331 (each stage rounds down).
@@ -302,7 +310,7 @@ BOOST_AUTO_TEST_CASE(rounding_is_down_twice)
     Contract tiny;
     BOOST_REQUIRE(Accept(b, t, "OVES", 1, 10, 1000, tiny) == Result::OK);
     BOOST_REQUIRE(SubmitClaim(tiny, 1, 20) == Result::OK);
-    o = Validate(tiny, b, 0, true, 1, Rate{1, 2}, 30);
+    o = ConfirmAll(tiny, b, 1, Rate{1, 2}, 30);
     BOOST_CHECK(o.paid);
     BOOST_CHECK_EQUAL(o.amount_reference, 1);
     BOOST_CHECK_EQUAL(o.amount, 0);
@@ -517,29 +525,32 @@ BOOST_AUTO_TEST_CASE(an_amount_too_large_is_refused_whole)
     t.category = PLASTIC;
     t.price_per_unit = MAX_PRICE;
     t.stage_shares = {5000, 5000};
-    t.validation_points = 1;
+    t.validation_points = 2;
     Budget b{MakeBudget(PLASTIC, MAX_CAP)};
     Contract c;
     BOOST_REQUIRE(Accept(b, t, "OUSD", MAX_QUANTITY, 10, 1000, c) == Result::OK);
     BOOST_REQUIRE(SubmitClaim(c, MAX_QUANTITY, 20) == Result::OK);
+    // The first point confirms; the payment is computed when the second answers.
+    BOOST_REQUIRE(Validate(c, b, 0, true, MAX_QUANTITY, Rate{9, 1}, 25).result == Result::OK);
     const Contract before{c};
     const Budget budget_before{b};
     // Stage 1 is 5 x 10^17 of the reference; x 9 = 4.5 x 10^18: refused.
-    BOOST_CHECK(Validate(c, b, 0, true, MAX_QUANTITY, Rate{9, 1}, 30).result == Result::AMOUNT_TOO_LARGE);
+    BOOST_CHECK(Validate(c, b, 1, true, MAX_QUANTITY, Rate{9, 1}, 30).result == Result::AMOUNT_TOO_LARGE);
     BOOST_CHECK(c == before);
     BOOST_CHECK(b == budget_before);
     // x 8 = 4 x 10^18 exactly: accepted.
-    Outcome o{Validate(c, b, 0, true, MAX_QUANTITY, Rate{8, 1}, 30)};
+    Outcome o{Validate(c, b, 1, true, MAX_QUANTITY, Rate{8, 1}, 30)};
     BOOST_CHECK(o.paid);
     BOOST_CHECK_EQUAL(o.amount_reference, 500'000'000'000'000'000);
     BOOST_CHECK_EQUAL(o.amount, MAX_AMOUNT);
     // The second stage would take the contract's total past the limit, even by one unit.
     BOOST_REQUIRE(SubmitClaim(c, MAX_QUANTITY, 40) == Result::OK);
+    BOOST_REQUIRE(Validate(c, b, 0, true, 1, Rate{1, 500000}, 45).result == Result::OK);
     const Contract before2{c};
-    BOOST_CHECK(Validate(c, b, 0, true, 1, Rate{1, 500000}, 50).result == Result::AMOUNT_TOO_LARGE);
+    BOOST_CHECK(Validate(c, b, 1, true, 1, Rate{1, 500000}, 50).result == Result::AMOUNT_TOO_LARGE);
     BOOST_CHECK(c == before2);
     // 1 unit x 10,000.00 x 50% = 500,000 of the reference; at 1 / 500,001 it rounds to nothing: accepted.
-    o = Validate(c, b, 0, true, 1, Rate{1, 500001}, 50);
+    o = Validate(c, b, 1, true, 1, Rate{1, 500001}, 50);
     BOOST_CHECK(o.paid);
     BOOST_CHECK_EQUAL(o.amount, 0);
     BOOST_CHECK(c.state == State::COMPLETED);
@@ -557,13 +568,13 @@ BOOST_AUTO_TEST_CASE(many_contracts_keep_the_books_balanced)
     Budget b{MakeBudget(TREES, 60000)};
     std::vector<Contract> contracts;
     Units created{0};
-    int paid_stages{0}, refused_claims{0}, over_budget{0}, expired{0}, completed{0};
+    int paid_stages{0}, refused_claims{0}, expired{0}, completed{0};
     for (int64_t time = 100; time < 60100; time += 20) {
         const uint64_t what{next(10)};
         if (what == 0 && contracts.size() < 40) {
             Contract c;
             const Result r{Accept(b, TreeTerms(), next(2) ? "OEUR" : "OMXN", static_cast<Quantity>(next(4000) + 1), time, time + 8000, c)};
-            if (r == Result::OK) contracts.push_back(c); else { BOOST_REQUIRE(r == Result::OVER_BUDGET); ++over_budget; }
+            if (r == Result::OK) contracts.push_back(c); else BOOST_REQUIRE(r == Result::OVER_BUDGET);
         } else if (!contracts.empty()) {
             Contract& c{contracts[next(contracts.size())]};
             if (c.state == State::OPEN && time >= c.deadline) {
@@ -603,7 +614,6 @@ BOOST_AUTO_TEST_CASE(many_contracts_keep_the_books_balanced)
     BOOST_CHECK(expired > 0);
     BOOST_CHECK(completed > 0);
     BOOST_CHECK(created > 0);
-    BOOST_CHECK(over_budget >= 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

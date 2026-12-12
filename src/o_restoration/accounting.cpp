@@ -58,7 +58,7 @@ bool CheckTerms(const Terms& t)
         total += share;
     }
     if (total != SHARE_TOTAL) return false;
-    return t.validation_points >= 1 && t.validation_points <= MAX_VALIDATION_POINTS;
+    return t.validation_points >= MIN_VALIDATION_POINTS && t.validation_points <= MAX_VALIDATION_POINTS;
 }
 
 bool CheckBudget(const Budget& b)
