@@ -154,6 +154,7 @@ endif()
 add_library(o_basic_income STATIC EXCLUDE_FROM_ALL
   o_basic_income/accrual.cpp
   o_basic_income/life_record.cpp
+  o_basic_income/schedule.cpp
 )
 target_link_libraries(o_basic_income
   PRIVATE

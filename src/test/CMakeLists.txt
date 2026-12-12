@@ -133,6 +133,7 @@ add_executable(test_bitcoin
   o_reward_tests.cpp
   o_basic_income_tests.cpp
   o_basic_income_life_tests.cpp
+  o_basic_income_schedule_tests.cpp
 )
 
 include(TargetDataSources)
