@@ -220,24 +220,19 @@ bool StabilizationConsensusValidator::ValidateStabilizationAmounts(
     CAmount total_value = 0;
     for (const auto& output : tx.vout) {
         // Check individual output bounds
-        if (output.nValue < StabilizationConfig::MIN_STABILIZATION_REWARD ||
-            output.nValue > StabilizationConfig::MAX_STABILIZATION_REWARD) {
+        // No minimum and no maximum per recipient: the mint pays the formula.
+        // An output only has to be a positive amount of money.
+        if (output.nValue <= 0 || !MoneyRange(output.nValue)) {
             state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-stabilization-amount",
-                         strprintf("Stabilization output amount %d out of bounds [%d, %d]",
-                                  output.nValue, StabilizationConfig::MIN_STABILIZATION_REWARD,
-                                  StabilizationConfig::MAX_STABILIZATION_REWARD));
+                         strprintf("Stabilization output amount %d is not a positive amount", output.nValue));
             return false;
         }
         total_value += output.nValue;
-    }
-    
-    // Check total value is reasonable
-    CAmount max_total = StabilizationConfig::MAX_STABILIZATION_REWARD * tx.vout.size();
-    if (total_value > max_total) {
-        state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-stabilization-total",
-                     strprintf("Total stabilization amount %d exceeds maximum %d",
-                              total_value, max_total));
-        return false;
+        if (!MoneyRange(total_value)) {
+            state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-stabilization-total",
+                         strprintf("Total stabilization amount %d out of range", total_value));
+            return false;
+        }
     }
     
     return true;

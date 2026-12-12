@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/currency_lifecycle.h>
+#include <consensus/o_stability.h>
 #include <logging.h>
 #include <util/time.h>
 #include <util/strencodings.h>
@@ -201,11 +202,11 @@ bool CurrencyLifecycleManager::ValidateOOnlyStability(const std::string& currenc
     // For O_ONLY currencies:
     // - Water price should equal 1.0 O
     // - Exchange rate with other O currencies should be 1:1
-    const double WATER_PRICE_TOLERANCE = 0.01;  // 1% tolerance
-    const double EXCHANGE_RATE_TOLERANCE = 0.01; // 1% tolerance
-    
-    bool water_price_stable = std::abs(water_price - 1.0) <= WATER_PRICE_TOLERANCE;
-    bool exchange_rate_stable = std::abs(exchange_rate - 1.0) <= EXCHANGE_RATE_TOLERANCE;
+    // Decided 12 December 2026: stable when the average measured water price
+    // is 1 O (same threshold as every currency); the rate with other O
+    // currencies is 1:1 by rule, with no margin.
+    bool water_price_stable = std::abs(water_price - 1.0) <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
+    bool exchange_rate_stable = exchange_rate == 1.0;
     
     LogPrintf("O Currency Lifecycle: O_ONLY currency %s validation - Water price: %.3f (stable: %s), Exchange rate: %.3f (stable: %s)\n",
               currency.c_str(), water_price, water_price_stable ? "YES" : "NO",

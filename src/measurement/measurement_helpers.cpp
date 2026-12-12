@@ -1753,7 +1753,7 @@ std::string MeasurementSystem::AddOPrefix(const std::string& fiat_currency) cons
 
 bool MeasurementSystem::IsOCurrencyStable(const std::string& o_currency, double measured_exchange_rate) const {
     double deviation = CalculateStabilityDeviation(o_currency, measured_exchange_rate);
-    const double STABILITY_THRESHOLD = 0.10; // 10% tolerance
+    const double STABILITY_THRESHOLD = OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
     
     bool is_stable = deviation <= STABILITY_THRESHOLD;
     
