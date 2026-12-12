@@ -10,90 +10,6 @@
 
 using namespace OConsensus;
 
-static RPCHelpMan updateusercount()
-{
-    return RPCHelpMan{
-        "updateusercount",
-        "Update user count for an O currency.\n",
-        {
-            {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
-            {"user_count", RPCArg::Type::NUM, RPCArg::Optional::NO, "Current user count"},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::STR, "o_currency", "O currency code"},
-                {RPCResult::Type::NUM, "user_count", "Updated user count"},
-                {RPCResult::Type::BOOL, "water_price_ready", "Whether ready for water price measurements"},
-                {RPCResult::Type::NUM, "progress_percent", "Progress percentage towards minimum users"},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("updateusercount", "OUSD 150")
-            + HelpExampleRpc("updateusercount", "OUSD 150")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            std::string o_currency = request.params[0].get_str();
-            int user_count = request.params[1].getInt<int>();
-            
-            g_measurement_readiness_manager.UpdateUserCount(o_currency, user_count);
-            
-            UniValue result(UniValue::VOBJ);
-            result.pushKV("o_currency", o_currency);
-            result.pushKV("user_count", user_count);
-            result.pushKV("water_price_ready", g_measurement_readiness_manager.IsWaterPriceMeasurementReady(o_currency));
-            
-            double progress = (double)user_count / g_measurement_readiness_manager.GetMinimumUsersForWaterPrice() * 100.0;
-            result.pushKV("progress_percent", progress);
-            
-            return result;
-        },
-    };
-}
-
-static RPCHelpMan updatecoinsupply()
-{
-    return RPCHelpMan{
-        "updatecoinsupply",
-        "Update coin supply for an O currency.\n",
-        {
-            {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
-            {"total_supply", RPCArg::Type::STR, RPCArg::Optional::NO, "Total supply in O coins"},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::STR, "o_currency", "O currency code"},
-                {RPCResult::Type::STR, "total_supply", "Updated total supply"},
-                {RPCResult::Type::BOOL, "exchange_rate_ready", "Whether ready for exchange rate measurements"},
-                {RPCResult::Type::NUM, "progress_percent", "Progress percentage towards minimum coins"},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("updatecoinsupply", "OUSD 150000.00")
-            + HelpExampleRpc("updatecoinsupply", "OUSD 150000.00")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            std::string o_currency = request.params[0].get_str();
-            CAmount total_supply = AmountFromValue(request.params[1]);
-            
-            g_measurement_readiness_manager.UpdateCoinSupply(o_currency, total_supply);
-            
-            UniValue result(UniValue::VOBJ);
-            result.pushKV("o_currency", o_currency);
-            result.pushKV("total_supply", FormatMoney(total_supply));
-            result.pushKV("exchange_rate_ready", g_measurement_readiness_manager.IsExchangeRateMeasurementReady(o_currency));
-            
-            double progress = (double)total_supply / g_measurement_readiness_manager.GetMinimumCoinsForExchangeRate() * 100.0;
-            result.pushKV("progress_percent", progress);
-            
-            return result;
-        },
-    };
-}
-
 static RPCHelpMan getreadinessstatus()
 {
     return RPCHelpMan{
@@ -326,8 +242,6 @@ static RPCHelpMan checkmeasurementreadiness()
 void RegisterOMeasurementReadinessRPCCommands(CRPCTable &tableRPC)
 {
     static const CRPCCommand commands[] = {
-        {"measurement_readiness", &updateusercount},
-        {"measurement_readiness", &updatecoinsupply},
         {"measurement_readiness", &getreadinessstatus},
         {"measurement_readiness", &getreadinessstatistics},
         {"measurement_readiness", &getreadyforwaterprice},

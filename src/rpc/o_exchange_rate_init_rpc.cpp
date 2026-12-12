@@ -10,68 +10,6 @@
 
 using namespace OConsensus;
 
-static RPCHelpMan initializeexchangerates()
-{
-    return RPCHelpMan{
-        "initializeexchangerates",
-        "Initialize all O currency exchange rates with theoretical water prices.\n",
-        {},
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::NUM, "initialized_count", "Number of exchange rates initialized"},
-                {RPCResult::Type::STR, "status", "Initialization status"},
-                {RPCResult::Type::ARR, "exchange_rates", "List of initialized exchange rates",
-                {
-                    {RPCResult::Type::STR, "o_currency", "O currency code"},
-                    {RPCResult::Type::STR, "fiat_currency", "Corresponding fiat currency"},
-                    {RPCResult::Type::NUM, "rate", "Exchange rate"},
-                    {RPCResult::Type::STR, "status", "Rate status (theoretical, theoretical_fallback)"},
-                }},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("initializeexchangerates", "")
-            + HelpExampleRpc("initializeexchangerates", "")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            // Initialize exchange rates
-            g_exchange_rate_init_manager.InitializeExchangeRates();
-            
-            // Get all initialized rates
-            auto all_rates = g_exchange_rate_init_manager.GetAllExchangeRates();
-            auto stats = g_exchange_rate_init_manager.GetExchangeRateStatistics();
-            
-            UniValue result(UniValue::VOBJ);
-            result.pushKV("initialized_count", static_cast<int>(all_rates.size()));
-            result.pushKV("status", "success");
-            
-            UniValue rates_array(UniValue::VARR);
-            for (const auto& [rate_key, rate_value] : all_rates) {
-                // Parse rate_key (format: "OUSD/USD")
-                size_t slash_pos = rate_key.find('/');
-                if (slash_pos != std::string::npos) {
-                    std::string o_currency = rate_key.substr(0, slash_pos);
-                    std::string fiat_currency = rate_key.substr(slash_pos + 1);
-                    
-                    UniValue rate_obj(UniValue::VOBJ);
-                    rate_obj.pushKV("o_currency", o_currency);
-                    rate_obj.pushKV("fiat_currency", fiat_currency);
-                    rate_obj.pushKV("rate", rate_value);
-                    rate_obj.pushKV("status", g_exchange_rate_init_manager.GetExchangeRateStatus(o_currency, fiat_currency));
-                    
-                    rates_array.push_back(rate_obj);
-                }
-            }
-            
-            result.pushKV("exchange_rates", rates_array);
-            
-            return result;
-        },
-    };
-}
-
 static RPCHelpMan getexchangeratestatus()
 {
     return RPCHelpMan{
@@ -290,7 +228,6 @@ static RPCHelpMan getmeasurementtrend()
 void RegisterOExchangeRateInitRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[] = {
-        {"exchange_rate_init", &initializeexchangerates},
         {"exchange_rate_init", &getexchangeratestatus},
         {"exchange_rate_init", &getexchangeratestatistics},
         {"exchange_rate_init", &getminimummeasurementsthreshold},

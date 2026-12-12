@@ -16,7 +16,6 @@ class CRPCTable;
  */
 void RegisterOExchangeRateInitRPCCommands(CRPCTable& t);
 
-UniValue initializeexchangerates(const JSONRPCRequest& request);
 UniValue getexchangeratestatus(const JSONRPCRequest& request);
 UniValue getexchangeratestatistics(const JSONRPCRequest& request);
 UniValue getminimummeasurementsthreshold(const JSONRPCRequest& request);
