@@ -18,15 +18,18 @@
 #include <key_io.h>
 #include <node/context.h>
 #include <policy/policy.h>
+#include <primitives/o_sign.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <rpc/blockchain.h>
 #include <rpc/request.h>
+#include <script/signingprovider.h>
 #include <univalue.h>
 #include <util/moneystr.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
+#include <wallet/scriptpubkeyman.h>
 #include <wallet/spend.h>
 #include <wallet/wallet.h>
 #include <wallet/rpc/wallet.h>
@@ -91,6 +94,27 @@ static UniValue CreateAndBroadcastOTransaction(
     return result;
 }
 
+// Private key of one of this wallet's keys, to sign an O message with.
+// GetSolvingProvider() never holds private keys in a descriptor wallet, so the commands below could
+// not sign. The key of an address is derived by the descriptor key manager that owns it: its signing
+// provider for that public key includes the private key when the wallet has it (the same source
+// signmessage uses). The caller holds cs_wallet and has checked that the wallet is unlocked.
+static CKey GetWalletKeyForOSigning(const CWallet& wallet, const CPubKey& pubkey)
+{
+    for (wallet::ScriptPubKeyMan* spkm : wallet.GetAllScriptPubKeyMans()) {
+        const auto* desc_spkm = dynamic_cast<const wallet::DescriptorScriptPubKeyMan*>(spkm);
+        if (!desc_spkm) continue;
+        const std::unique_ptr<FlatSigningProvider> keys = desc_spkm->GetSigningProvider(pubkey);
+        CKey key;
+        if (keys && keys->GetKey(pubkey.GetID(), key) && key.IsValid() && key.GetPubKey() == pubkey) {
+            return key;
+        }
+    }
+    throw JSONRPCError(RPC_WALLET_ERROR,
+        "This wallet does not hold the private key of the public key to sign with "
+        "(a wallet without private keys, or a key of another wallet)");
+}
+
 // ===== RPC Command Implementations =====
 
 static RPCHelpMan submituserverificationtx()
@@ -107,7 +131,7 @@ static RPCHelpMan submituserverificationtx()
             {"verification_data", RPCArg::Type::STR, RPCArg::Optional::NO, "JSON verification data from provider"},
             {"provider_signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Provider's signature (hex)"},
             {"expiration", RPCArg::Type::NUM, RPCArg::Default{0}, "Expiration timestamp (0 = never)"},
-            {"o_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "O Blockchain pubkey (default = wallet's pubkey)"},
+            {"o_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key to register, hex; it must be a key of this wallet, which signs with it (default = a new key of this wallet)"},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -147,8 +171,6 @@ static RPCHelpMan submituserverificationtx()
             
             // Get O pubkey from wallet
             CPubKey o_pubkey;
-            std::optional<CTxDestination> dest_for_signing;
-            std::optional<CKeyID> keyid_for_signing;
             
             if (request.params.size() > 7 && !request.params[7].isNull()) {
                 // Parse provided pubkey if given
@@ -160,7 +182,7 @@ static RPCHelpMan submituserverificationtx()
                 if (!o_pubkey.IsValid()) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid pubkey");
                 }
-                // If pubkey provided, don't sign (user must sign externally)
+                // The wallet must hold this key: it signs below
             } else {
                 // Get pubkey from wallet
                 util::Result<CTxDestination> dest_result = pwallet->GetNewDestination(OutputType::LEGACY, "user_verification");
@@ -169,7 +191,6 @@ static RPCHelpMan submituserverificationtx()
                 }
                 
                 CTxDestination dest = *dest_result;
-                dest_for_signing = dest;
                 
                 const PKHash* pkhash = std::get_if<PKHash>(&dest);
                 if (!pkhash) {
@@ -177,7 +198,6 @@ static RPCHelpMan submituserverificationtx()
                 }
                 
                 CKeyID keyid = ToKeyID(*pkhash);
-                keyid_for_signing = keyid;
                 
                 // Get public key from wallet
                 CScript script_pubkey = GetScriptForDestination(dest);
@@ -189,25 +209,15 @@ static RPCHelpMan submituserverificationtx()
             
             data.o_pubkey = o_pubkey;
             
-            // Sign with user's private key (if pubkey was from wallet)
-            if (keyid_for_signing.has_value() && dest_for_signing.has_value()) {
-                CScript script_pubkey = GetScriptForDestination(*dest_for_signing);
-                std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(script_pubkey);
-                if (provider) {
-                    CKey private_key;
-                    if (provider->GetKey(*keyid_for_signing, private_key)) {
-                        uint256 hash = data.GetHash();
-                        std::vector<unsigned char> signature_vec;
-                        if (private_key.SignCompact(hash, signature_vec)) {
-                            data.user_sig = signature_vec;
-                        }
-                    }
+            // Sign with the private key of o_pubkey. The node refuses a user verification that
+            // does not carry the user's signature, so a key this wallet cannot sign with is an error.
+            {
+                const CKey private_key = GetWalletKeyForOSigning(*pwallet, o_pubkey);
+                std::vector<unsigned char> signature_vec;
+                if (!OTransactions::SignOMessageHash(private_key, data.GetHash(), signature_vec)) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign user verification");
                 }
-            }
-            
-            // If no signature was created, use empty signature
-            if (data.user_sig.empty()) {
-                data.user_sig = {};
+                data.user_sig = signature_vec;
             }
             
             // Validate data
@@ -310,14 +320,11 @@ static RPCHelpMan submitwaterpricetx()
             data.measurer = measurer_pubkey;
             
             // Sign the measurement with measurer's private key
-            CKey private_key;
-            if (!provider->GetKey(keyid, private_key)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get private key for signing");
-            }
+            const CKey private_key = GetWalletKeyForOSigning(*pwallet, measurer_pubkey);
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign measurement");
             }
             
@@ -424,14 +431,11 @@ static RPCHelpMan submitexchangeratetx()
             data.measurer = measurer_pubkey;
             
             // Sign the measurement with measurer's private key
-            CKey private_key;
-            if (!provider->GetKey(keyid, private_key)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get private key for signing");
-            }
+            const CKey private_key = GetWalletKeyForOSigning(*pwallet, measurer_pubkey);
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign measurement");
             }
             
@@ -538,14 +542,11 @@ static RPCHelpMan submitvalidationtx()
             data.validator = validator_pubkey;
             
             // Sign the validation with validator's private key
-            CKey private_key;
-            if (!provider->GetKey(keyid, private_key)) {
-                throw JSONRPCError(RPC_WALLET_ERROR, "Failed to get private key for signing");
-            }
+            const CKey private_key = GetWalletKeyForOSigning(*pwallet, validator_pubkey);
             
             uint256 hash = data.GetHash();
             std::vector<unsigned char> signature_vec;
-            if (!private_key.SignCompact(hash, signature_vec)) {
+            if (!OTransactions::SignOMessageHash(private_key, hash, signature_vec)) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign validation");
             }
             

@@ -94,6 +94,7 @@ BASE_SCRIPTS = [
     'feature_o_blockchain_sync.py',
     'feature_o_databases.py',
     'rpc_o_state_commands_removed.py',
+    'feature_o_signing_commands.py',
     # vv Tests less than 5m vv
     'feature_fee_estimation.py',
     'feature_taproot.py',
