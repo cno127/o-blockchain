@@ -165,6 +165,18 @@ target_link_libraries(o_layer2
     bitcoin_crypto
 )
 
+# O basic income, part 1: what a person is owed (plain arithmetic, test value only).
+# Linked into the unit tests alone, not into any node binary.
+add_library(o_basic_income STATIC EXCLUDE_FROM_ALL
+  o_basic_income/accrual.cpp
+  o_basic_income/life_record.cpp
+  o_basic_income/schedule.cpp
+)
+target_link_libraries(o_basic_income
+  PRIVATE
+    core_interface
+)
+
 # Home for common functionality shared by different executables and libraries.
 # Similar to `bitcoin_util` library, but higher-level.
 add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL

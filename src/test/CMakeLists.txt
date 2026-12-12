@@ -143,6 +143,9 @@ add_executable(test_bitcoin
   o_state_on_accept_tests.cpp
   o_transactions_envelope_tests.cpp
   o_layer2_tests.cpp
+  o_basic_income_tests.cpp
+  o_basic_income_life_tests.cpp
+  o_basic_income_schedule_tests.cpp
 )
 
 include(TargetDataSources)
@@ -170,6 +173,7 @@ target_link_libraries(test_bitcoin
   bitcoin_node
   bitcoin_consensus
   o_layer2
+  o_basic_income
   minisketch
   secp256k1
   Boost::headers
