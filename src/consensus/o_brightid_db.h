@@ -26,6 +26,8 @@ static constexpr uint8_t DB_ANONYMOUS_ID = 'a';            // BrightID address -
 static constexpr uint8_t DB_ANONYMOUS_REP = 'r';           // Anonymous ID -> Reputation score
 static constexpr uint8_t DB_BRIGHTID_STATS = 's';          // Statistics
 static constexpr uint8_t DB_BRIGHTID_VERSION = 'v';        // Database version
+static constexpr uint8_t DB_O_BLOCK_JOURNAL = 'z';         // Block hash -> journal of what the block wrote (issue #15)
+static constexpr uint8_t DB_O_CURRENCY_STATUS = 'c';       // Currency code -> stability state of the currency (issue #5)
 
 /** Identity User Database - Persistent storage for Proof of Personhood data
  *  Supports multiple identity providers: BrightID, KYC, WorldCoin, Idena, etc.
@@ -53,6 +55,24 @@ public:
     
     /** Erase user from database */
     bool EraseUser(const std::string& provider_address);
+
+    // ===== Per-block journal (issue #15) =====
+
+    /** Store / read / erase the journal of what a block wrote to the O databases */
+    bool WriteBlockJournal(const uint256& block_hash, const std::vector<unsigned char>& journal);
+    std::optional<std::vector<unsigned char>> ReadBlockJournal(const uint256& block_hash) const;
+    bool EraseBlockJournal(const uint256& block_hash);
+
+    // ===== Currency stability state (issue #5) =====
+
+    /** Store / read / erase / list the serialized stability state of a currency */
+    bool WriteCurrencyStatus(const std::string& currency, const std::vector<unsigned char>& status);
+    std::optional<std::vector<unsigned char>> ReadCurrencyStatus(const std::string& currency) const;
+    bool EraseCurrencyStatus(const std::string& currency);
+    std::vector<std::pair<std::string, std::vector<unsigned char>>> ListCurrencyStatus() const;
+
+    /** Hash of every record of the database (tests: nothing left behind) */
+    uint256 GetStateHash() const;
     
     /** Update user status */
     bool UpdateUserStatus(const std::string& provider_address, BrightIDStatus status);

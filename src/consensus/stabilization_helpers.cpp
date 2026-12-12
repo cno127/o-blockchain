@@ -5,15 +5,21 @@
 #include <consensus/stabilization_mining.h>
 #include <consensus/currency_lifecycle.h>
 #include <consensus/currency_disappearance_handling.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/o_brightid_db.h>
 #include <measurement/measurement_system.h>
 #include <addresstype.h>
+#include <hash.h>
 #include <logging.h>
 #include <random.h>
+#include <streams.h>
 #include <util/strencodings.h>
 #include <util/time.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <exception>
+#include <span>
 
 namespace OConsensus {
 
@@ -25,6 +31,9 @@ bool StabilizationMining::IsCurrencyStable(const std::string& currency) const {
 void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
                                                 double expected_price, double observed_price,
                                                 double exchange_rate, int height) {
+    // Issue #5: note the earlier value in the journal of the block being
+    // connected (nothing is noted outside a block), then change, then store.
+    OJournalCurrencyStatus(currency);
     auto& info = m_currency_status[currency];
     info.currency_code = currency;
     info.expected_water_price = expected_price;
@@ -47,6 +56,48 @@ void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
         info.status = StabilityStatus::STABLE;
         info.unstable_since_height = 0;
     }
+    StoreStabilityStatus(currency);
+}
+
+bool StabilizationMining::StoreStabilityStatus(const std::string& currency) const {
+    if (!g_brightid_db) return false;
+    const auto it = m_currency_status.find(currency);
+    if (it == m_currency_status.end()) return g_brightid_db->EraseCurrencyStatus(currency);
+    DataStream ss{};
+    ss << it->second;
+    std::vector<unsigned char> bytes(ss.size());
+    if (!bytes.empty()) std::memcpy(bytes.data(), ss.data(), ss.size());
+    if (!g_brightid_db->WriteCurrencyStatus(currency, bytes)) {
+        LogPrintf("O Stabilization: failed to store the state of %s\n", currency);
+        return false;
+    }
+    return true;
+}
+
+int StabilizationMining::LoadFromDisk() {
+    if (!g_brightid_db) return -1;
+    m_currency_status.clear();
+    for (const auto& [currency, bytes] : g_brightid_db->ListCurrencyStatus()) {
+        try {
+            DataStream ss{std::span<const unsigned char>{bytes}};
+            CurrencyStabilityInfo info;
+            ss >> info;
+            m_currency_status[currency] = info;
+        } catch (const std::exception& e) {
+            LogPrintf("O Stabilization: cannot read the stored state of %s: %s\n", currency, e.what());
+        }
+    }
+    return static_cast<int>(m_currency_status.size());
+}
+
+bool StabilizationMining::RestoreStabilityStatus(const std::string& currency,
+                                                 const std::optional<CurrencyStabilityInfo>& earlier) {
+    if (earlier.has_value()) {
+        m_currency_status[currency] = *earlier;
+    } else {
+        m_currency_status.erase(currency);
+    }
+    return StoreStabilityStatus(currency);
 }
 
 std::optional<CurrencyStabilityInfo> StabilizationMining::GetStabilityStatus(
@@ -79,10 +130,12 @@ bool StabilizationMining::IsCurrencyInactive(const std::string& currency, int he
 }
 
 void StabilizationMining::MarkCurrencyInactive(const std::string& currency, int height) {
+    OJournalCurrencyStatus(currency);
     auto& info = m_currency_status[currency];
     info.currency_code = currency;
     info.status = StabilityStatus::INACTIVE;
     info.last_check_height = height;
+    StoreStabilityStatus(currency);
     LogPrintf("O Stabilization: Currency %s marked as INACTIVE\n", currency);
 }
 
@@ -135,7 +188,7 @@ CAmount StabilizationMining::CalculateVolumeDifference(const std::string& curren
 }
 
 std::vector<CPubKey> StabilizationMining::SelectRewardRecipients(
-    int count, const std::string& exclude_currency) const {
+    int count, const std::string& exclude_currency, const uint256& seed) const {
     std::vector<CPubKey> all_recipients;
     std::vector<std::string> stable = GetStableCurrencies();
     
@@ -146,13 +199,13 @@ std::vector<CPubKey> StabilizationMining::SelectRewardRecipients(
         all_recipients.insert(all_recipients.end(), currency_users.begin(), currency_users.end());
     }
     
-    return RandomSample(all_recipients, std::min(count, (int)all_recipients.size()));
+    return RandomSample(all_recipients, std::min(count, (int)all_recipients.size()), seed);
 }
 
 std::vector<CPubKey> StabilizationMining::SelectRecipientsFromCurrency(
-    int count, const std::string& currency) const {
+    int count, const std::string& currency, const uint256& seed) const {
     auto users = GetUsersByCurrency(currency);
-    return RandomSample(users, std::min(count, (int)users.size()));
+    return RandomSample(users, std::min(count, (int)users.size()), seed);
 }
 
 std::vector<CPubKey> StabilizationMining::GetUsersByCurrency(const std::string& currency) const {
@@ -246,7 +299,12 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         // Calculate number of recipients based on economic need
         // More recipients for larger stabilization amounts
         int recipient_count = CalculateOptimalRecipientCount(currency_coins);
-        auto recipients = SelectRewardRecipients(recipient_count, currency);
+        // Deterministic, consensus-derived seed: every node must draw the SAME
+        // recipients or the regenerated stabilization txs won't match.
+        HashWriter seed_hasher{};
+        seed_hasher << block.hashPrevBlock << currency << height;
+        const uint256 selection_seed = seed_hasher.GetSHA256();
+        auto recipients = SelectRewardRecipients(recipient_count, currency, selection_seed);
         if (recipients.empty()) continue;
         
         // Calculate amount per recipient based on total coins and recipient count
@@ -427,11 +485,23 @@ bool StabilizationMining::MeetsInstabilityThreshold(const CurrencyStabilityInfo&
     return info.IsUnstable() && (height - info.unstable_since_height) >= StabilizationConfig::UNSTABLE_TIME_RANGE;
 }
 
-std::vector<CPubKey> StabilizationMining::RandomSample(const std::vector<CPubKey>& users, int count) const {
+std::vector<CPubKey> StabilizationMining::RandomSample(const std::vector<CPubKey>& users, int count, const uint256& seed) const {
     if (users.empty() || count <= 0) return {};
     std::vector<CPubKey> sample = users;
     
-    FastRandomContext rng;
+    // CONSENSUS-CRITICAL DETERMINISM:
+    // 1. Canonically sort candidates so the starting order is identical on every
+    //    node regardless of how the candidate set was assembled.
+    // 2. Seed the RNG from consensus data (prev block hash + currency + height,
+    //    hashed by the caller) so every node draws the same recipients.
+    // An unseeded FastRandomContext here would make each node pick different
+    // recipients, forking the chain as soon as more than one node mines.
+    std::sort(sample.begin(), sample.end(),
+              [](const CPubKey& a, const CPubKey& b) {
+                  return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+              });
+    
+    FastRandomContext rng(seed);
     for (size_t i = sample.size() - 1; i > 0; --i) {
         std::swap(sample[i], sample[rng.randrange(i + 1)]);
     }
@@ -459,11 +529,6 @@ bool ShouldTriggerStabilization(const CBlock& block, int height) {
         }
     }
     return false;
-}
-
-bool ValidateStabilizationTransactions(const CBlock& block, int height) {
-    CAmount expected = CalculateExpectedStabilization(block, height);
-    return expected >= 0;
 }
 
 CAmount CalculateExpectedStabilization(const CBlock& block, int height) {

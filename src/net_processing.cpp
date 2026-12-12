@@ -4982,12 +4982,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         vRecv >> getmeasureinv;
 
         LogDebug(BCLog::NET, "received getmeasureinv for user %s from peer=%d\n",
-                 getmeasureinv.user_pubkey.GetID().GetHex().c_str(), pfrom.GetId());
+                 getmeasureinv.user_pubkey.GetPubKey().GetID().GetHex().c_str(), pfrom.GetId());
 
         // Get invites for the requested user
         if (OMeasurement::g_measurement_db) {
             std::vector<OMeasurement::MeasurementInvite> user_invites =
-                OMeasurement::g_measurement_db->GetUserInvites(getmeasureinv.user_pubkey);
+                OMeasurement::g_measurement_db->GetUserInvites(getmeasureinv.user_pubkey.GetPubKey());
 
             // Filter to only active invites
             std::vector<OMeasurement::MeasurementInvite> active_invites;

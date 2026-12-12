@@ -20,8 +20,10 @@
 #include <common/system.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
+#include <consensus/identity_provider_registry.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_business_db.h>
+#include <consensus/stabilization_mining.h>
 #include <measurement/o_measurement_db.h>
 #include <deploymentstatus.h>
 #include <hash.h>
@@ -66,6 +68,7 @@
 #include <policy/settings.h>
 #include <protocol.h>
 #include <rpc/blockchain.h>
+#include <rpc/o_layer2_rpc.h>
 #include <rpc/register.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
@@ -301,6 +304,7 @@ void Shutdown(NodeContext& node)
     StopHTTPRPC();
     StopREST();
     StopRPC();
+    StopOLayer2Prototype();
     StopHTTPServer();
     StopMapPort();
 
@@ -637,7 +641,8 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-datacarrier", strprintf("Relay and mine data carrier transactions (default: %u)", DEFAULT_ACCEPT_DATACARRIER), ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-datacarriersize",
                    strprintf("Relay and mine transactions whose data-carrying raw scriptPubKey "
-                             "is of this size or less (default: %u)",
+                             "is of this size or less, in bytes over the whole output script "
+                             "(default: %u, sized for O messages; Bitcoin Core's historical default was 83)",
                              MAX_OP_RETURN_RELAY),
                    ArgsManager::ALLOW_ANY, OptionsCategory::NODE_RELAY);
     argsman.AddArg("-permitbaremultisig", strprintf("Relay transactions creating non-P2SH multisig outputs (default: %u)", DEFAULT_PERMIT_BAREMULTISIG), ArgsManager::ALLOW_ANY,
@@ -654,6 +659,9 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-blockversion=<n>", "Override block version to test forking scenarios", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg("-rest", strprintf("Accept public REST requests (default: %u)", DEFAULT_REST_ENABLE), ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
+    argsman.AddArg(O_LAYER2_ROLE_ARG, "Layer 2 PROTOTYPE: \"maker\" = this node makes the batches (exactly one per test network), \"follower\" = it re-runs the batches handed to it and makes none (default: maker)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(O_LAYER2_MAKER_ARG, "Layer 2 PROTOTYPE, on a follower: a note of who the batch maker is, shown in its answers (free text, never used to connect)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg(O_LAYER2_PROTOTYPE_ARG, "Run the Layer 2 PROTOTYPE instance of this node and answer its l2* commands. No real value: test networks only, refused on mainnet (default: 0)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-rpcallowip=<ip>", "Allow JSON-RPC connections from specified source. Valid values for <ip> are a single IP (e.g. 1.2.3.4), a network/netmask (e.g. 1.2.3.4/255.255.255.0), a network/CIDR (e.g. 1.2.3.4/24), all ipv4 (0.0.0.0/0), or all ipv6 (::/0). This option can be specified multiple times", ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
     argsman.AddArg("-rpcauth=<userpw>", "Username and HMAC-SHA-256 hashed password for JSON-RPC connections. The field <userpw> comes in the format: <USERNAME>:<SALT>$<HASH>. A canonical python script is included in share/rpcauth. The client then connects normally using the rpcuser=<USERNAME>/rpcpassword=<PASSWORD> pair of arguments. This option can be specified multiple times", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::RPC);
     argsman.AddArg("-rpcbind=<addr>[:port]", "Bind to given address to listen for JSON-RPC connections. Do not expose the RPC server to untrusted networks such as the public internet! This option is ignored unless -rpcallowip is also passed. Port is optional and overrides -rpcport. Use [host]:port notation for IPv6. This option can be specified multiple times (default: 127.0.0.1 and ::1 i.e., localhost)", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::RPC);
@@ -883,6 +891,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     // specified in default section of config file, but not overridden
     // on the command line or in this chain's section of the config file.
     ChainType chain = args.GetChainType();
+    if (args.GetBoolArg(O_LAYER2_PROTOTYPE_ARG, false) && chain == ChainType::MAIN) {
+        return InitError(Untranslated("-olayer2prototype is a test feature without real value and is refused on mainnet."));
+    }
     if (chain == ChainType::SIGNET) {
         LogPrintf("Signet derived magic (message start): %s\n", HexStr(chainparams.MessageStart()));
     }
@@ -1311,6 +1322,12 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     const ArgsManager& args = *Assert(node.args);
     const CChainParams& chainparams = Params();
 
+    // O: the identity providers accepted from block 0 are the list of the chain parameters.
+    // Loaded before any block is checked.
+    if (!OConsensus::g_identity_provider_registry.LoadLaunchProviders(chainparams.GetConsensus().o_launch_identity_providers)) {
+        return InitError(Untranslated("The launch identity providers of the chain parameters are not valid."));
+    }
+
     auto opt_max_upload = ParseByteUnits(args.GetArg("-maxuploadtarget", DEFAULT_MAX_UPLOAD_TARGET), ByteUnit::M);
     if (!opt_max_upload) {
         return InitError(strprintf(_("Unable to parse -maxuploadtarget: '%s'"), args.GetArg("-maxuploadtarget", "")));
@@ -1736,6 +1753,19 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // Init indexes
     for (auto index : node.indexes) if (!index->Init()) return false;
 
+    // The Layer 2 PROTOTYPE instance (test option, off by default, refused on mainnet above)
+    if (args.GetBoolArg(O_LAYER2_PROTOTYPE_ARG, false)) {
+        std::string l2_error;
+        const std::string l2_role = args.GetArg(O_LAYER2_ROLE_ARG, "maker");
+        if (l2_role != "maker" && l2_role != "follower") {
+            return InitError(Untranslated("-olayer2role must be \"maker\" or \"follower\"."));
+        }
+        if (!StartOLayer2Prototype(Params().GenesisBlock().GetHash(), fs::PathToString(args.GetDataDirNet() / "o_layer2_prototype.log"), l2_role == "follower", args.GetArg(O_LAYER2_MAKER_ARG, ""), l2_error)) {
+            return InitError(Untranslated("Layer 2 prototype: " + l2_error));
+        }
+        LogPrintf("Layer 2 PROTOTYPE instance started (test option %s, no real value)\n", O_LAYER2_PROTOTYPE_ARG);
+    }
+
     // ********************************************************* Step 8b: Initialize O Blockchain databases
     
     LogPrintf("Initializing O Blockchain databases...\n");
@@ -1773,6 +1803,8 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         LogPrintf("* Using %.1f MiB for business miner database\n", 
                   business_cache * (1.0 / 1024 / 1024));
         
+        // Issue #5: the currency stability state is stored; read it back.
+        LogPrintf("O Stabilization: %d stored currency states loaded\n", OConsensus::g_stabilization_mining.LoadFromDisk());
         LogPrintf("O Blockchain databases initialized successfully\n");
     } catch (const std::exception& e) {
         return InitError(strprintf(_("Error initializing O Blockchain databases: %s"), e.what()));

@@ -15,7 +15,7 @@ static RPCHelpMan getrecommendedverificationmethod()
 {
     return RPCHelpMan{
         "getrecommendedverificationmethod",
-        "\nGet the recommended verification method for a specific country.\n",
+        "Get the recommended verification method for a specific country.\n",
         {
             {"country_code", RPCArg::Type::STR, RPCArg::Optional::NO, "ISO 3166-1 alpha-2 country code (e.g., 'US', 'CH', 'SG')"},
         },
@@ -114,7 +114,7 @@ static RPCHelpMan getallowedverificationmethods()
 {
     return RPCHelpMan{
         "getallowedverificationmethods",
-        "\nGet all allowed verification methods for a specific country.\n",
+        "Get all allowed verification methods for a specific country.\n",
         {
             {"country_code", RPCArg::Type::STR, RPCArg::Optional::NO, "ISO 3166-1 alpha-2 country code (e.g., 'US', 'CH', 'SG')"},
         },
@@ -243,7 +243,7 @@ static RPCHelpMan doescountryrequirekyc()
 {
     return RPCHelpMan{
         "doescountryrequirekyc",
-        "\nCheck if a specific country requires KYC verification.\n",
+        "Check if a specific country requires KYC verification.\n",
         {
             {"country_code", RPCArg::Type::STR, RPCArg::Optional::NO, "ISO 3166-1 alpha-2 country code (e.g., 'US', 'CH', 'SG')"},
         },

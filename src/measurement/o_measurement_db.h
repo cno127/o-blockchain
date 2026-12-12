@@ -52,6 +52,9 @@ public:
     
     /** Erase water price measurement */
     bool EraseWaterPrice(const uint256& measurement_id);
+
+    /** Hash of every record of the database (tests: nothing left behind) */
+    uint256 GetStateHash() const;
     
     /** Get water prices for currency in time range */
     std::vector<WaterPriceMeasurement> GetWaterPricesInRange(

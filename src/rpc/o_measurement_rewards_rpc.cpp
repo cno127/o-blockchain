@@ -16,14 +16,14 @@ static RPCHelpMan getmeasurementrewardstats()
 {
     return RPCHelpMan{
         "getmeasurementrewardstats",
-        "\nGet measurement reward statistics.\n",
+        "Get measurement reward statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::OBJ, "reward_stats", "Statistics by measurement type"},
+                {RPCResult::Type::OBJ_DYN, "reward_stats", "Statistics by measurement type", {{RPCResult::Type::NUM, "type", "Number of rewards of that type"}}},
                 {RPCResult::Type::NUM, "total_rewards_paid", "Total number of rewards paid"},
-                {RPCResult::Type::STR_AMOUNT, "total_amount_paid", "Total amount of O coins paid as rewards"},
+                {RPCResult::Type::STR, "total_amount_paid", "Total amount of O coins paid as rewards, as text"},
             }
         },
         RPCExamples{
@@ -56,7 +56,7 @@ static RPCHelpMan getpendingmeasurementrewards()
 {
     return RPCHelpMan{
         "getpendingmeasurementrewards",
-        "\nGet pending measurement rewards.\n",
+        "Get pending measurement rewards.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -139,7 +139,7 @@ static RPCHelpMan calculatemeasurementrewards()
 {
     return RPCHelpMan{
         "calculatemeasurementrewards",
-        "\nCalculate measurement rewards for current block.\n",
+        "Calculate measurement rewards for current block.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height (defaults to current height)"},
         },

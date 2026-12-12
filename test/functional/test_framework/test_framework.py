@@ -918,7 +918,12 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             os.rmdir(cache_path('wallets'))  # Remove empty wallets dir
             for entry in os.listdir(cache_path()):
                 if entry not in ['chainstate', 'blocks', 'indexes']:  # Only indexes, chainstate and blocks folders
-                    os.remove(cache_path(entry))
+                    # The O node keeps its own databases as directories in the data directory
+                    # (brightid_users, measurements, business_miners): os.remove() fails on them.
+                    if os.path.isdir(cache_path(entry)):
+                        shutil.rmtree(cache_path(entry))
+                    else:
+                        os.remove(cache_path(entry))
 
         for i in range(self.num_nodes):
             self.log.debug("Copy cache directory {} to node {}".format(cache_node_dir, i))

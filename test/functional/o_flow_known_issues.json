@@ -1,0 +1,10 @@
+{
+ "RPC-01": "found 2026-12-11, not filed: 7 commands are written in src/rpc but never registered (registeruser, getuserstatus, listverifiedusers, getuserstats, submitendorsement, doescountryrequirekyc, getallowedverificationmethods)",
+ "INV-05": "consequence of ID-05: the invited user is not a verified user",
+ "INV-06": "consequence of INV-05",
+ "VOL-06": "consequence of INV-05",
+ "ID-05": "found 2026-12-12 on the merged tree, issue #55: no identity provider exists on regtest (the launch list is empty and the providers are not chosen), so no provider signature can verify and no user becomes verified",
+ "WP-05": "consequence of ID-05: the measurer is not a verified user",
+ "XR-05": "consequence of ID-05: the measurer is not a verified user",
+ "VAL-05": "consequence of ID-05: the validator is not a verified user"
+}

@@ -90,9 +90,19 @@ BASE_SCRIPTS = [
     # Scripts that are run by default.
     # Longest test should go first, to favor running tests in parallel
     # O Blockchain functional tests (regtest). Kept at the top so they are
-    # easy to find; both run in well under a minute.
+    # easy to find. The feature_o_flow_* tests walk the O flows step by step
+    # (see test/functional/o_flow.py and contrib/o-testenv/README.md).
     'feature_o_blockchain_sync.py',
     'feature_o_databases.py',
+    'rpc_o_state_commands_removed.py',
+    'feature_o_signing_commands.py',
+    'feature_o_layer2_api.py',
+    'feature_o_layer2_network.py',
+    'feature_o_flow_measurement.py',
+    'feature_o_flow_network.py',
+    'feature_o_flow_rpc_surface.py',
+    'feature_o_flow_stabilization.py',
+    'feature_o_flow_volume.py',
     # vv Tests less than 5m vv
     'feature_fee_estimation.py',
     'feature_taproot.py',
@@ -375,6 +385,7 @@ NON_SCRIPTS = [
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",
+    "o_flow.py",
     "test_runner.py",
 ]
 

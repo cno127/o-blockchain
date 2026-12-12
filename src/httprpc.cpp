@@ -164,19 +164,7 @@ static bool HTTPReq_JSONRPC(const std::any& context, HTTPRequest* req)
     jreq.URI = req->GetURI();
     jreq.peerAddr = req->GetPeer().ToStringAddrPort();
     
-    // For /wallet/ endpoint, use WalletContext instead of NodeContext
-    if (jreq.URI.starts_with("/wallet/")) {
-        auto node_context = util::AnyPtr<node::NodeContext>(context);
-        if (node_context && node_context->wallet_loader) {
-            // Get WalletContext from wallet_loader
-            jreq.context = node_context->wallet_loader->context();
-        } else {
-            // Fallback to original context if wallet_loader not available
-            jreq.context = context;
-        }
-    } else {
-        jreq.context = context;
-    }
+    jreq.context = context;
     if (!RPCAuthorized(authHeader.second, jreq.authUser)) {
         LogPrintf("ThreadRPCServer incorrect password attempt from %s\n", jreq.peerAddr);
 

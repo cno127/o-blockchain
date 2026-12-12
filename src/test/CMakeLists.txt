@@ -65,9 +65,14 @@ add_executable(test_bitcoin
   net_tests.cpp
   netbase_tests.cpp
   node_warnings_tests.cpp
+  o_seeded_draw_tests.cpp
   o_brightid_db_tests.cpp
   o_business_db_tests.cpp
   o_measurement_db_tests.cpp
+  o_integration_tests.cpp
+  # Needed by o_integration_tests.cpp. Compiled into the test binary ONLY: it is in no node library.
+  ../validation/o_integration.cpp
+  o_mobile_api_request_tests.cpp
   orphanage_tests.cpp
   pcp_tests.cpp
   peerman_tests.cpp
@@ -128,9 +133,20 @@ add_executable(test_bitcoin
   validationinterface_tests.cpp
   versionbits_tests.cpp
   simple_o_tests.cpp
+  o_restoration_tests.cpp
   user_consensus_tests.cpp
+  o_key_tests.cpp
+  o_signature_format_tests.cpp
   o_pow_pob_tests.cpp
   o_reward_tests.cpp
+  o_relay_size_tests.cpp
+  o_monetary_state_tests.cpp
+  o_state_on_accept_tests.cpp
+  o_transactions_envelope_tests.cpp
+  o_layer2_tests.cpp
+  o_basic_income_tests.cpp
+  o_basic_income_life_tests.cpp
+  o_basic_income_schedule_tests.cpp
 )
 
 include(TargetDataSources)
@@ -157,8 +173,11 @@ target_link_libraries(test_bitcoin
   bitcoin_cli
   bitcoin_node
   bitcoin_consensus
+  o_layer2
+  o_basic_income
   minisketch
   secp256k1
+  o_restoration
   Boost::headers
   libevent::extra
 )

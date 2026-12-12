@@ -15,7 +15,7 @@ static RPCHelpMan getstabilitystatus()
 {
     return RPCHelpMan{
         "getstabilitystatus",
-        "\nGet stability status for a currency.\n",
+        "Get stability status for a currency.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (USD, EUR, etc.)"},
         },
@@ -75,7 +75,7 @@ static RPCHelpMan getunstablecurrencies()
 {
     return RPCHelpMan{
         "getunstablecurrencies",
-        "\nGet list of all unstable currencies.\n",
+        "Get list of all unstable currencies.\n",
         {},
         RPCResult{
             RPCResult::Type::ARR, "", "Array of unstable currencies",
@@ -121,7 +121,7 @@ static RPCHelpMan getstabilizationstats()
 {
     return RPCHelpMan{
         "getstabilizationstats",
-        "\nGet overall stabilization mining statistics.\n",
+        "Get overall stabilization mining statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -159,7 +159,7 @@ static RPCHelpMan getstabilizationhistory()
 {
     return RPCHelpMan{
         "getstabilizationhistory",
-        "\nGet stabilization transaction history for a currency.\n",
+        "Get stabilization transaction history for a currency.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code"},
             {"start_height", RPCArg::Type::NUM, RPCArg::Default{0}, "Start block height"},
@@ -217,7 +217,7 @@ static RPCHelpMan gettotalcoinscreated()
 {
     return RPCHelpMan{
         "gettotalcoinscreated",
-        "\nGet total stabilization coins created for a currency.\n",
+        "Get total stabilization coins created for a currency.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code"},
         },

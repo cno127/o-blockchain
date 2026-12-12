@@ -24,7 +24,7 @@ static RPCHelpMan getaveragewaterprice()
 {
     return RPCHelpMan{
         "getaveragewaterprice",
-        "\nGet average water price for a currency over a time period.\n",
+        "Get average water price for a currency over a time period.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (USD, EUR, etc.)"},
             {"days", RPCArg::Type::NUM, RPCArg::Default{30}, "Number of days to average (default 30)"},
@@ -76,7 +76,7 @@ static RPCHelpMan createinvites()
 {
     return RPCHelpMan{
         "createinvites",
-        "\nCreate measurement invitations for users.\n",
+        "Create measurement invitations for users.\n",
         {
             {"count", RPCArg::Type::NUM, RPCArg::Optional::NO, "Number of invites to create"},
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water', 'exchange', 'validation'"},
@@ -157,7 +157,7 @@ static RPCHelpMan checkmeasurementreadiness()
 {
     return RPCHelpMan{
         "checkmeasurementreadiness",
-        "\nCheck if measurement invitations can be created for a specific type and currency.\n",
+        "Check if measurement invitations can be created for a specific type and currency.\n",
         {
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water', 'exchange', 'validation'"},
             {"currency", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Specific currency (optional)"},
@@ -166,9 +166,10 @@ static RPCHelpMan checkmeasurementreadiness()
             RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::STR, "type", "Measurement type"},
-                {RPCResult::Type::STR, "currency", "Currency code (if specified)"},
+                {RPCResult::Type::STR, "currency", /*optional=*/true, "Currency code (only when one was given)"},
                 {RPCResult::Type::BOOL, "ready", "Whether ready to create invitations"},
                 {RPCResult::Type::STR, "reason", "Reason for readiness status"},
+                {RPCResult::Type::STR, "o_currency", /*optional=*/true, "O currency of the given currency (only when one was given and it has one)"},
                 {RPCResult::Type::STR, "readiness_details", "Detailed readiness information"},
             }
         },
@@ -236,7 +237,7 @@ static RPCHelpMan getmeasurementstatistics()
 {
     return RPCHelpMan{
         "getmeasurementstatistics",
-        "\nGet overall measurement system statistics.\n",
+        "Get overall measurement system statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -283,7 +284,7 @@ static RPCHelpMan submiturl()
 {
     return RPCHelpMan{
         "submiturl",
-        "\nSubmit a URL for automated bot data collection.\n",
+        "Submit a URL for automated bot data collection.\n",
         {
             {"url", RPCArg::Type::STR, RPCArg::Optional::NO, "URL to submit"},
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water' or 'exchange'"},
@@ -349,7 +350,7 @@ static RPCHelpMan getdailyaveragewaterprice()
 {
     return RPCHelpMan{
         "getdailyaveragewaterprice",
-        "\nGet daily average water price for a specific currency and date.\n",
+        "Get daily average water price for a specific currency and date.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'OUSD')"},
             {"date", RPCArg::Type::STR, RPCArg::Optional::NO, "Date in YYYY-MM-DD format"},
@@ -359,10 +360,11 @@ static RPCHelpMan getdailyaveragewaterprice()
             {
                 {RPCResult::Type::STR, "currency", "Currency code"},
                 {RPCResult::Type::STR, "date", "Date"},
-                {RPCResult::Type::NUM, "avg_water_price", "Daily average water price"},
-                {RPCResult::Type::NUM, "measurement_count", "Number of measurements used"},
-                {RPCResult::Type::NUM, "std_deviation", "Standard deviation"},
-                {RPCResult::Type::BOOL, "is_stable", "Currency stability status"},
+                {RPCResult::Type::NUM, "avg_water_price", /*optional=*/false, "Daily average water price, or null when there is none", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::NUM, "measurement_count", /*optional=*/true, "Number of measurements used (only with an average)"},
+                {RPCResult::Type::NUM, "std_deviation", /*optional=*/true, "Standard deviation (only with an average)"},
+                {RPCResult::Type::BOOL, "is_stable", /*optional=*/true, "Currency stability status (only with an average)"},
+                {RPCResult::Type::STR, "error", /*optional=*/true, "Why no value is given (only when there is none)"},
             }
         },
         RPCExamples{
@@ -404,7 +406,7 @@ static RPCHelpMan getdailyaverageexchangerate()
 {
     return RPCHelpMan{
         "getdailyaverageexchangerate",
-        "\nGet daily average exchange rate for an O currency to its corresponding fiat currency.\n",
+        "Get daily average exchange rate for an O currency to its corresponding fiat currency.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"date", RPCArg::Type::STR, RPCArg::Optional::NO, "Date in YYYY-MM-DD format"},
@@ -413,14 +415,15 @@ static RPCHelpMan getdailyaverageexchangerate()
             RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::STR, "o_currency", "O currency code"},
-                {RPCResult::Type::STR, "fiat_currency", "Corresponding fiat currency"},
+                {RPCResult::Type::STR, "fiat_currency", /*optional=*/true, "Corresponding fiat currency (only with an average)"},
                 {RPCResult::Type::STR, "date", "Date"},
-                {RPCResult::Type::NUM, "avg_exchange_rate", "Daily average exchange rate"},
-                {RPCResult::Type::BOOL, "is_stable", "Currency stability status"},
-                {RPCResult::Type::NUM, "theoretical_rate", "Theoretical rate (based on water price in fiat currency)"},
-                {RPCResult::Type::NUM, "deviation_percent", "Deviation from theoretical rate"},
-                {RPCResult::Type::NUM, "water_price_per_liter", "Water price per liter in fiat currency"},
-                {RPCResult::Type::STR, "water_price_currency", "Currency of the water price"},
+                {RPCResult::Type::NUM, "avg_exchange_rate", /*optional=*/false, "Daily average exchange rate, or null when there is none", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::BOOL, "is_stable", /*optional=*/true, "Currency stability status (only with an average)"},
+                {RPCResult::Type::NUM, "theoretical_rate", /*optional=*/true, "Theoretical rate (based on water price in fiat currency) (only with an average)"},
+                {RPCResult::Type::NUM, "deviation_percent", /*optional=*/true, "Deviation from theoretical rate (only with an average)"},
+                {RPCResult::Type::NUM, "water_price_per_liter", /*optional=*/true, "Water price per liter in fiat currency (only when a water price exists)"},
+                {RPCResult::Type::STR, "water_price_currency", /*optional=*/true, "Currency of the water price (only when a water price exists)"},
+                {RPCResult::Type::STR, "error", /*optional=*/true, "Why no value is given (only when there is none)"},
             }
         },
         RPCExamples{
@@ -470,7 +473,7 @@ static RPCHelpMan getdailyaverages()
 {
     return RPCHelpMan{
         "getdailyaverages",
-        "\nGet daily averages for a currency in a date range.\n",
+        "Get daily averages for a currency in a date range.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'OUSD')"},
             {"start_date", RPCArg::Type::STR, RPCArg::Optional::NO, "Start date in YYYY-MM-DD format"},
@@ -495,6 +498,7 @@ static RPCHelpMan getdailyaverages()
                         }
                     }
                 },
+                {RPCResult::Type::NUM, "count", "Number of days returned"},
             }
         },
         RPCExamples{
@@ -537,7 +541,7 @@ static RPCHelpMan calculatedailyaverages()
 {
     return RPCHelpMan{
         "calculatedailyaverages",
-        "\nCalculate and store daily averages for all currencies at current block height.\n",
+        "Calculate and store daily averages for all currencies at current block height.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height (defaults to current height)"},
         },
@@ -575,7 +579,7 @@ static RPCHelpMan getaveragewaterpricewithconfidence()
 {
     return RPCHelpMan{
         "getaveragewaterpricewithconfidence",
-        "\nGet average water price with confidence information.\n",
+        "Get average water price with confidence information.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'EUR')"},
             {"days", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Number of days to look back (default: 30)"},
@@ -626,7 +630,7 @@ static RPCHelpMan getaverageexchangeratewithconfidence()
 {
     return RPCHelpMan{
         "getaverageexchangeratewithconfidence",
-        "\nGet average exchange rate with confidence information.\n",
+        "Get average exchange rate with confidence information.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "From currency code (e.g., 'OUSD')"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "To currency code (e.g., 'USD')"},
@@ -681,7 +685,7 @@ static RPCHelpMan getdailyaveragewithconfidence()
 {
     return RPCHelpMan{
         "getdailyaveragewithconfidence",
-        "\nGet daily average with confidence information.\n",
+        "Get daily average with confidence information.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'OUSD')"},
             {"date", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Date in YYYY-MM-DD format (default: today)"},
@@ -747,7 +751,7 @@ static RPCHelpMan getdynamicmeasurementtarget()
 {
     return RPCHelpMan{
         "getdynamicmeasurementtarget",
-        "\nGet dynamic measurement target for a specific type and currency.\n",
+        "Get dynamic measurement target for a specific type and currency.\n",
         {
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water' or 'exchange'"},
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'OUSD')"},
@@ -814,7 +818,7 @@ static RPCHelpMan getmeasurementvolatility()
 {
     return RPCHelpMan{
         "getmeasurementvolatility",
-        "\nGet volatility information for measurements.\n",
+        "Get volatility information for measurements.\n",
         {
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water' or 'exchange'"},
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'OUSD')"},
@@ -899,13 +903,13 @@ static RPCHelpMan getmeasurementtargetstatistics()
 {
     return RPCHelpMan{
         "getmeasurementtargetstatistics",
-        "\nGet measurement target statistics for all currencies.\n",
+        "Get measurement target statistics for all currencies.\n",
         {
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::OBJ, "targets", "Dynamic targets for all currencies"},
+                {RPCResult::Type::OBJ_DYN, "targets", "Dynamic targets for all currencies", {{RPCResult::Type::NUM, "key", "Target for that measurement type and currency"}}},
                 {RPCResult::Type::NUM, "total_currencies", "Total number of currencies tracked"},
                 {RPCResult::Type::NUM, "min_target", "Minimum target across all currencies"},
                 {RPCResult::Type::NUM, "max_target", "Maximum target across all currencies"},
@@ -952,7 +956,7 @@ static RPCHelpMan submitwaterpricewithvalidation()
 {
     return RPCHelpMan{
         "submitwaterpricewithvalidation",
-        "\nSubmit water price measurement with automated validation.\n",
+        "Submit water price measurement with automated validation.\n",
         {
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'EUR')"},
             {"price", RPCArg::Type::NUM, RPCArg::Optional::NO, "Water price (e.g., 1.50 for $1.50)"},
@@ -1049,7 +1053,7 @@ static RPCHelpMan submitexchangeratewithvalidation()
 {
     return RPCHelpMan{
         "submitexchangeratewithvalidation",
-        "\nSubmit exchange rate measurement with automated validation.\n",
+        "Submit exchange rate measurement with automated validation.\n",
         {
             {"from_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "From currency (e.g., 'OUSD')"},
             {"to_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "To currency (e.g., 'USD')"},
@@ -1149,7 +1153,7 @@ static RPCHelpMan getgaussianrange()
 {
     return RPCHelpMan{
         "getgaussianrange",
-        "\nGet Gaussian acceptance range for a currency.\n",
+        "Get Gaussian acceptance range for a currency.\n",
         {
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water' or 'exchange'"},
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'OUSD')"},
@@ -1213,7 +1217,7 @@ static RPCHelpMan checkandcreateinvitations()
 {
     return RPCHelpMan{
         "checkandcreateinvitations",
-        "\nCheck and create invitations automatically based on measurement targets.\n",
+        "Check and create invitations automatically based on measurement targets.\n",
         {
         },
         RPCResult{
@@ -1255,7 +1259,7 @@ static RPCHelpMan monitormeasurementtargets()
 {
     return RPCHelpMan{
         "monitormeasurementtargets",
-        "\nMonitor measurement targets for all currencies.\n",
+        "Monitor measurement targets for all currencies.\n",
         {
         },
         RPCResult{
@@ -1297,7 +1301,7 @@ static RPCHelpMan getmeasurementgap()
 {
     return RPCHelpMan{
         "getmeasurementgap",
-        "\nGet measurement gap for a specific currency and type.\n",
+        "Get measurement gap for a specific currency and type.\n",
         {
             {"type", RPCArg::Type::STR, RPCArg::Optional::NO, "Type: 'water' or 'exchange'"},
             {"currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (e.g., 'USD', 'OUSD')"},
@@ -1357,7 +1361,8 @@ static RPCHelpMan recalculatecurrencystability()
 {
     return RPCHelpMan{
         "recalculatecurrencystability",
-        "\nManually recalculate currency stability status based on current measurement averages.\n",
+        "No longer available: the currency stability status is recomputed when a block joins the chain,\n"
+        "from the measurements of the 7 days that end at the block's time. This command answers an error.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height (default: 100000)"},
         },
@@ -1379,7 +1384,8 @@ static RPCHelpMan recalculatecurrencystability()
             int height = request.params[0].isNull() ? 100000 : request.params[0].getInt<int>();
             
             try {
-                g_measurement_system.RecalculateCurrencyStability(height);
+                throw JSONRPCError(RPC_MISC_ERROR, "recalculatecurrencystability no longer writes the stability status: "
+                                   "it is recomputed when a block joins the chain");
                 
                 UniValue response(UniValue::VOBJ);
                 response.pushKV("success", true);
@@ -1403,7 +1409,7 @@ static RPCHelpMan getactiveinvites()
 {
     return RPCHelpMan{
         "getactiveinvites",
-        "\nGet all active measurement invitations across all users.\n"
+        "Get all active measurement invitations across all users.\n"
         "Returns active (non-expired, non-used) invitations in the system.\n",
         {},
         RPCResult{

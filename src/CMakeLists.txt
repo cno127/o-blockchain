@@ -124,6 +124,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   consensus/measurement_readiness.cpp
   consensus/geographic_access_control.cpp
   consensus/brightid_integration.cpp
+  consensus/o_block_undo.cpp
   consensus/o_tx_validation.cpp
   consensus/tx_check.cpp
   consensus/user_consensus.cpp
@@ -145,9 +146,46 @@ target_link_libraries(bitcoin_consensus
     secp256k1
 )
 
+# O planetary restoration, part 1: the accounting of a restoration contract
+# (plain arithmetic, test value only). Linked into the unit tests alone.
+add_library(o_restoration STATIC EXCLUDE_FROM_ALL
+  o_restoration/accounting.cpp
+)
+target_link_libraries(o_restoration
+  PRIVATE
+    core_interface
+)
+
 if(WITH_ZMQ)
   add_subdirectory(zmq)
 endif()
+
+# O Layer 2 prototype: the shared multi-currency payment state (test value only).
+# Linked into the unit tests, and into the node for the test option -olayer2prototype
+# (off by default, refused on mainnet).
+add_library(o_layer2 STATIC EXCLUDE_FROM_ALL
+  o_layer2/op_auth.cpp
+  o_layer2/payment_state.cpp
+  o_layer2/service.cpp
+)
+target_link_libraries(o_layer2
+  PRIVATE
+    core_interface
+    bitcoin_consensus
+    bitcoin_crypto
+)
+
+# O basic income, part 1: what a person is owed (plain arithmetic, test value only).
+# Linked into the unit tests alone, not into any node binary.
+add_library(o_basic_income STATIC EXCLUDE_FROM_ALL
+  o_basic_income/accrual.cpp
+  o_basic_income/life_record.cpp
+  o_basic_income/schedule.cpp
+)
+target_link_libraries(o_basic_income
+  PRIVATE
+    core_interface
+)
 
 # Home for common functionality shared by different executables and libraries.
 # Similar to `bitcoin_util` library, but higher-level.
@@ -317,6 +355,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   policy/truc_policy.cpp
   rest.cpp
   rest/o_mobile_api.cpp
+  rest/o_mobile_api_request.cpp
   rpc/blockchain.cpp
   rpc/external_signer.cpp
   rpc/fees.cpp
@@ -335,6 +374,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/o_measurement_readiness_rpc.cpp
   rpc/o_user_verification_rpc.cpp
   rpc/o_currency_rpc.cpp
+  rpc/o_layer2_rpc.cpp
          # rpc/o_currency_lifecycle_rpc.cpp  # Temporarily disabled due to RPC API changes
          # rpc/o_brightid_rpc.cpp  # Temporarily disabled due to RPC API changes
   rpc/output_script.cpp
@@ -361,6 +401,7 @@ target_link_libraries(bitcoin_node
   PRIVATE
     core_interface
     bitcoin_common
+    o_layer2
     bitcoin_util
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
     leveldb

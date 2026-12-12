@@ -10,73 +10,11 @@
 
 using namespace OConsensus;
 
-static RPCHelpMan initializeexchangerates()
-{
-    return RPCHelpMan{
-        "initializeexchangerates",
-        "\nInitialize all O currency exchange rates with theoretical water prices.\n",
-        {},
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::NUM, "initialized_count", "Number of exchange rates initialized"},
-                {RPCResult::Type::STR, "status", "Initialization status"},
-                {RPCResult::Type::ARR, "exchange_rates", "List of initialized exchange rates",
-                {
-                    {RPCResult::Type::STR, "o_currency", "O currency code"},
-                    {RPCResult::Type::STR, "fiat_currency", "Corresponding fiat currency"},
-                    {RPCResult::Type::NUM, "rate", "Exchange rate"},
-                    {RPCResult::Type::STR, "status", "Rate status (theoretical, theoretical_fallback)"},
-                }},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("initializeexchangerates", "")
-            + HelpExampleRpc("initializeexchangerates", "")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            // Initialize exchange rates
-            g_exchange_rate_init_manager.InitializeExchangeRates();
-            
-            // Get all initialized rates
-            auto all_rates = g_exchange_rate_init_manager.GetAllExchangeRates();
-            auto stats = g_exchange_rate_init_manager.GetExchangeRateStatistics();
-            
-            UniValue result(UniValue::VOBJ);
-            result.pushKV("initialized_count", static_cast<int>(all_rates.size()));
-            result.pushKV("status", "success");
-            
-            UniValue rates_array(UniValue::VARR);
-            for (const auto& [rate_key, rate_value] : all_rates) {
-                // Parse rate_key (format: "OUSD/USD")
-                size_t slash_pos = rate_key.find('/');
-                if (slash_pos != std::string::npos) {
-                    std::string o_currency = rate_key.substr(0, slash_pos);
-                    std::string fiat_currency = rate_key.substr(slash_pos + 1);
-                    
-                    UniValue rate_obj(UniValue::VOBJ);
-                    rate_obj.pushKV("o_currency", o_currency);
-                    rate_obj.pushKV("fiat_currency", fiat_currency);
-                    rate_obj.pushKV("rate", rate_value);
-                    rate_obj.pushKV("status", g_exchange_rate_init_manager.GetExchangeRateStatus(o_currency, fiat_currency));
-                    
-                    rates_array.push_back(rate_obj);
-                }
-            }
-            
-            result.pushKV("exchange_rates", rates_array);
-            
-            return result;
-        },
-    };
-}
-
 static RPCHelpMan getexchangeratestatus()
 {
     return RPCHelpMan{
         "getexchangeratestatus",
-        "\nGet exchange rate status for a specific O currency and fiat currency pair.\n",
+        "Get exchange rate status for a specific O currency and fiat currency pair.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"fiat_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Fiat currency code (e.g., 'USD')"},
@@ -86,11 +24,13 @@ static RPCHelpMan getexchangeratestatus()
             {
                 {RPCResult::Type::STR, "o_currency", "O currency code"},
                 {RPCResult::Type::STR, "fiat_currency", "Fiat currency code"},
-                {RPCResult::Type::NUM, "exchange_rate", "Current exchange rate"},
+                {RPCResult::Type::NUM, "exchange_rate", /*optional=*/false, "Current exchange rate, or the text \"not_available\" when there is none", {}, /*skip_type_check=*/true},
                 {RPCResult::Type::STR, "status", "Rate status (theoretical, measured, insufficient_data, not_initialized)"},
                 {RPCResult::Type::NUM, "measurement_count", "Number of measurements received"},
                 {RPCResult::Type::NUM, "minimum_required", "Minimum measurements required for measured rate"},
                 {RPCResult::Type::BOOL, "has_minimum_measurements", "Whether minimum measurements threshold is met"},
+                {RPCResult::Type::STR, "measurement_trend", "Trend of the number of measurements"},
+                {RPCResult::Type::BOOL, "is_disappearing", "Whether the currency is detected as disappearing"},
             }
         },
         RPCExamples{
@@ -133,7 +73,7 @@ static RPCHelpMan getexchangeratestatistics()
 {
     return RPCHelpMan{
         "getexchangeratestatistics",
-        "\nGet exchange rate initialization statistics.\n",
+        "Get exchange rate initialization statistics.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -169,7 +109,7 @@ static RPCHelpMan getminimummeasurementsthreshold()
 {
     return RPCHelpMan{
         "getminimummeasurementsthreshold",
-        "\nGet the minimum number of measurements required before switching from theoretical to measured exchange rates.\n",
+        "Get the minimum number of measurements required before switching from theoretical to measured exchange rates.\n",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -199,7 +139,7 @@ static RPCHelpMan detectcurrencydisappearance()
 {
     return RPCHelpMan{
         "detectcurrencydisappearance",
-        "\nDetect if a currency is disappearing based on progressive decrease in measurements.\n",
+        "Detect if a currency is disappearing based on progressive decrease in measurements.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"fiat_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Fiat currency code (e.g., 'USD')"},
@@ -211,7 +151,7 @@ static RPCHelpMan detectcurrencydisappearance()
                 {RPCResult::Type::STR, "fiat_currency", "Fiat currency code"},
                 {RPCResult::Type::BOOL, "is_disappearing", "Whether currency is detected as disappearing"},
                 {RPCResult::Type::STR, "reason", "Reason for disappearance detection"},
-                {RPCResult::Type::NUM, "days_since_last_measurement", "Days since last measurement"},
+                {RPCResult::Type::STR, "measurement_trend", "Trend of the number of measurements"},
                 {RPCResult::Type::NUM, "total_measurements", "Total number of measurements"},
             }
         },
@@ -245,7 +185,7 @@ static RPCHelpMan getmeasurementtrend()
 {
     return RPCHelpMan{
         "getmeasurementtrend",
-        "\nGet measurement trend for a currency pair.\n",
+        "Get measurement trend for a currency pair.\n",
         {
             {"o_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "O currency code (e.g., 'OUSD')"},
             {"fiat_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Fiat currency code (e.g., 'USD')"},
@@ -288,7 +228,6 @@ static RPCHelpMan getmeasurementtrend()
 void RegisterOExchangeRateInitRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[] = {
-        {"exchange_rate_init", &initializeexchangerates},
         {"exchange_rate_init", &getexchangeratestatus},
         {"exchange_rate_init", &getexchangeratestatistics},
         {"exchange_rate_init", &getminimummeasurementsthreshold},

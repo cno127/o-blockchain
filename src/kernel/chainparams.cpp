@@ -14,6 +14,7 @@
 #include <key.h>
 #include <logging.h>
 #include <primitives/block.h>
+#include <primitives/o_sign.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -102,7 +103,7 @@ static std::vector<CMutableTransaction> CreateGenesisSeedUsers() {
             // Sign with user's private key
             uint256 hash = user_data.GetHash();
             std::vector<unsigned char> signature;
-            if (key.SignCompact(hash, signature)) {
+            if (OTransactions::SignOMessageHash(key, hash, signature)) {
                 user_data.user_sig = signature;
             }
             
