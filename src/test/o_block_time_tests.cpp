@@ -369,7 +369,7 @@ BOOST_AUTO_TEST_CASE(computing_the_expected_payments_changes_nothing)
     BOOST_REQUIRE(OConsensus::ApplyOBlockState(*block, &index));
     auto history{g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000)};
     BOOST_REQUIRE_EQUAL(history.size(), 1U);
-    BOOST_CHECK(history[0].tx_id == first[0].GetHash());
+    BOOST_CHECK(history[0].tx_id == block->vtx[0]->GetHash().ToUint256()); // the reward transaction of the block (issue #16)
     BOOST_CHECK_EQUAL(history[0].timestamp, block_time); // not the node's clock
     BOOST_CHECK_EQUAL(history[0].coins_created, paid);
     BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_transactions, 1);

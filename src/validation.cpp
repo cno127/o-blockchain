@@ -2729,27 +2729,12 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // ConnectTip() once the block is part of the active chain, and undone by
     // DisconnectTip(). See consensus/o_block_undo.h.
 
-    // O Blockchain: Check for stabilization mining after processing all transactions
-    if (OConsensus::ShouldTriggerStabilization(block, pindex->nHeight)) {
-        auto stab_txs = OConsensus::g_stabilization_mining.CreateStabilizationTransactions(block, pindex->nHeight);
-        
-        // Process stabilization transactions using specialized coin manager
-        OConsensus::g_stabilization_coins_manager.UpdateCoinsWithStabilization(stab_txs, view, pindex->nHeight);
-        
-        // Also update standard coin database for compatibility
-        for (const auto& stab_tx : stab_txs) {
-            // Add to block undo data
-            blockundo.vtxundo.emplace_back();
-            CTxUndo& undo = blockundo.vtxundo.back();
-            
-            // Process stabilization transaction (no inputs, only outputs)
-            UpdateCoins(stab_tx, view, undo, pindex->nHeight);
-        }
-        
-        LogPrintf("O Stabilization: Created %d stabilization transactions at height %d\n",
-                  static_cast<int>(stab_txs.size()), pindex->nHeight);
-    }
-    
+    // O Blockchain (#16): no coin is created here any more. The coins the
+    // protocol creates travel in the block, as outputs of its reward
+    // transaction, and are applied with it by the loop above (and undone with
+    // it). Before, stabilization payments were computed here and added to the
+    // view although the block did not carry them.
+
     // O Blockchain: Validate stabilization consensus.
     // Do NOT return early here (#17): background script checks queued via
     // `control` (control->Add above) hold raw pointers into `txsdata`, and
@@ -2759,7 +2744,16 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // in v29, bitcoin/bitcoin#31112). On failure the validator has already set
     // `state`; the unified !state.IsValid() reject below runs after Complete(),
     // exactly like every other failure inside the transaction loop.
-    if (!OConsensus::g_stabilization_consensus_validator.ValidateStabilizationTransactions(block, pindex->nHeight, state)) {
+    //
+    // The mint the block carries must be the one this node computes from its
+    // state, which is the state after the previous block whenever a block is
+    // checked for the first time. A block this node has already applied is
+    // read again at startup (VerifyDB) and after an unclean stop: its own
+    // records are in the state by then, so only the form of its mint is
+    // checked (consensus/o_block_undo.h, OBlockStateApplied).
+    OConsensus::CoinbaseMint o_mint;
+    const bool o_recompute_mint{!OConsensus::OBlockStateApplied(pindex->GetBlockHash())};
+    if (!OConsensus::CheckBlockMint(block, pindex->nHeight, o_recompute_mint, o_mint, state)) {
         if (state.IsValid()) {
             // Defensive: uphold the "returned false => state is invalid"
             // contract even if a future validator path forgets to set state.
@@ -2770,10 +2764,13 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                   pindex->nHeight, state.ToString());
     }
 
+    // O Blockchain (#16): the limit applies to the miner's own outputs. The
+    // mint is not part of it: it is checked above, output for output.
     CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
-    if (block.vtx[0]->GetValueOut() > blockReward && state.IsValid()) {
+    const CAmount o_miner_value{o_mint.well_formed ? o_mint.miner_value : block.vtx[0]->GetValueOut()};
+    if (o_miner_value > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
-                      strprintf("coinbase pays too much (actual=%d vs limit=%d)", block.vtx[0]->GetValueOut(), blockReward));
+                      strprintf("coinbase pays too much (actual=%d vs limit=%d)", o_miner_value, blockReward));
     }
     if (control) {
         auto parallel_result = control->Complete();

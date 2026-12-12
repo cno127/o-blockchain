@@ -6,6 +6,7 @@
 #include <consensus/stabilization_mining.h>
 #include <consensus/stabilization_coins.h>
 #include <logging.h>
+#include <tinyformat.h>
 #include <hash.h>
 #include <util/strencodings.h>
 #include <algorithm>
@@ -18,64 +19,42 @@ StabilizationConsensusValidator::StabilizationConsensusValidator() {
     LogPrintf("O Stabilization Consensus: Initializing consensus validator\n");
 }
 
+bool CheckBlockMint(const CBlock& block, int height, bool recompute, CoinbaseMint& mint, BlockValidationState& state) {
+    if (block.vtx.empty() || !block.vtx[0] || !block.vtx[0]->IsCoinBase()) {
+        if (state.IsValid()) state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-o-mint-malformed", "no reward transaction");
+        return false;
+    }
+    std::vector<CTxOut> expected;
+    if (recompute) expected = g_stabilization_mining.ExpectedMintOutputs(block, height);
+    std::string reason;
+    if (!CheckCoinbaseMint(*block.vtx[0], recompute ? &expected : nullptr, mint, reason)) {
+        if (state.IsValid()) {
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, reason,
+                          strprintf("mint in the reward transaction: %d outputs carried, %d expected at height %d",
+                                    static_cast<int>(mint.outputs.size()), static_cast<int>(expected.size()), height));
+        }
+        return false;
+    }
+    return true;
+}
+
 bool StabilizationConsensusValidator::ValidateStabilizationTransactions(
     const CBlock& block, 
     int height,
     BlockValidationState& state) const {
     
+    // Issue #16: the mint is carried by the block's reward transaction and is
+    // checked against the mint computed from this node's state.
     m_stats.total_blocks_validated++;
-    
-    // Check if block should have stabilization transactions
-    bool should_have_stabilization = ShouldBlockHaveStabilization(block, height);
-    
-    // Count stabilization transactions in block
-    int stabilization_tx_count = 0;
-    for (const auto& tx : block.vtx) {
-        if (g_stabilization_coins_manager.IsStabilizationTransaction(*tx)) {
-            stabilization_tx_count++;
-        }
-    }
-    
-    if (should_have_stabilization && stabilization_tx_count == 0) {
-        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-missing",
-                     "Block should have stabilization transactions but none found");
+    CoinbaseMint mint;
+    if (!CheckBlockMint(block, height, /*recompute=*/true, mint, state)) {
         m_stats.consensus_violations++;
         return false;
     }
-    
-    if (!should_have_stabilization && stabilization_tx_count > 0) {
-        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-unexpected",
-                     "Block has stabilization transactions but should not");
-        m_stats.consensus_violations++;
-        return false;
-    }
-    
-    if (stabilization_tx_count > 0) {
+    if (!mint.outputs.empty()) {
         m_stats.blocks_with_stabilization++;
+        m_stats.stabilization_transactions_validated += static_cast<int>(mint.groups.size());
     }
-    
-    // Validate each stabilization transaction
-    for (const auto& tx : block.vtx) {
-        if (g_stabilization_coins_manager.IsStabilizationTransaction(*tx)) {
-            TxValidationState tx_state;
-            if (!ValidateStabilizationTransaction(*tx, height, tx_state)) {
-                state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-tx",
-                             strprintf("Invalid stabilization transaction: %s", tx_state.ToString()));
-                m_stats.consensus_violations++;
-                return false;
-            }
-            m_stats.stabilization_transactions_validated++;
-        }
-    }
-    
-    // Check consensus consistency
-    if (!StabilizationConsensus::ValidateConsensusConsistency(block, height)) {
-        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-consensus",
-                     "Stabilization transactions do not match consensus expectations");
-        m_stats.consensus_violations++;
-        return false;
-    }
-    
     return true;
 }
 
@@ -155,41 +134,8 @@ bool StabilizationConsensusValidator::CheckStabilizationConsensusRules(
     int height,
     BlockValidationState& state) const {
     
-    // Check if stabilization is triggered
-    if (!IsStabilizationTriggeredByConsensus(block, height)) {
-        return true; // No stabilization needed
-    }
-    
-    // Calculate expected stabilization transactions
-    auto expected_txs = CalculateExpectedStabilizationTransactions(block, height);
-    
-    // Find actual stabilization transactions in block
-    std::vector<CTransaction> actual_txs;
-    for (const auto& tx : block.vtx) {
-        if (g_stabilization_coins_manager.IsStabilizationTransaction(*tx)) {
-            actual_txs.push_back(*tx);
-        }
-    }
-    
-    // Compare counts
-    if (actual_txs.size() != expected_txs.size()) {
-        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-count",
-                     strprintf("Expected %d stabilization transactions, got %d", 
-                              static_cast<int>(expected_txs.size()), 
-                              static_cast<int>(actual_txs.size())));
-        return false;
-    }
-    
-    // Compare each transaction
-    for (size_t i = 0; i < expected_txs.size(); ++i) {
-        if (!VerifyStabilizationTransaction(actual_txs[i], expected_txs[i])) {
-            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-stabilization-tx-mismatch",
-                         strprintf("Stabilization transaction %d does not match consensus", i));
-            return false;
-        }
-    }
-    
-    return true;
+    CoinbaseMint mint;
+    return CheckBlockMint(block, height, /*recompute=*/true, mint, state);
 }
 
 bool StabilizationConsensusValidator::ValidateStabilizationStructure(

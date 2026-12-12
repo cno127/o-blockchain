@@ -22,10 +22,9 @@ class StabilizationCoinsManager {
 public:
     StabilizationCoinsManager();
     
-    /** Update coin database with stabilization transactions */
-    void UpdateCoinsWithStabilization(const std::vector<CTransaction>& stab_txs, 
-                                     CCoinsViewCache& view, 
-                                     int height);
+    // Issue #16: nothing here adds coins any more. A mint is carried by the
+    // block's reward transaction and its coins are created with the block,
+    // like the miner's (see consensus/o_coinbase_mint.h).
     
     /** Validate stabilization transaction outputs */
     bool ValidateStabilizationOutputs(const CTransaction& stab_tx, 
@@ -44,8 +43,6 @@ public:
     
     StabilizationCoinStats GetStabilizationStats() const;
     
-    /** Check if a transaction is a stabilization transaction */
-    bool IsStabilizationTransaction(const CTransaction& tx) const;
     
     /** Get stabilization transaction info */
     struct StabilizationTxInfo {

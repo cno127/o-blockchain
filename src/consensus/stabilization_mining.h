@@ -182,7 +182,18 @@ public:
     
     // ===== Stabilization Transactions =====
     
-    /** The stabilization transactions a block at this height must carry.
+    /** The mint a block at this height must carry in its reward transaction
+     *  (issue #16): the run of outputs, markers included, in the order every
+     *  node computes. Empty when no mint is due. Computes and returns; records
+     *  nothing. The mint outputs the block may already carry are not counted
+     *  in its transaction volume, so the answer is the same before the miner
+     *  adds them and after. */
+    std::vector<CTxOut> ExpectedMintOutputs(const CBlock& block, int height);
+
+    /** The payments of a mint, one list per currency that causes one. They are
+     *  returned in the form of transactions for historical reasons; no such
+     *  transaction is ever put in a block: ExpectedMintOutputs lays their
+     *  outputs out for the reward transaction.
      *
      *  Computes and returns; records nothing. It runs for a block template, for
      *  a block that is only being checked, and for a block that may be refused,

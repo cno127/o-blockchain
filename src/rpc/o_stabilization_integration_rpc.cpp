@@ -136,16 +136,20 @@ static RPCHelpMan validatestabilizationblock()
 {
     return RPCHelpMan{
         "validatestabilizationblock",
-        "Validate stabilization transactions in a block.\n",
+        "Read the mint a block carries in its reward transaction and check its form.\n"
+        "Whether it is the right mint is checked once, when the block joins the chain:\n"
+        "it cannot be recomputed later, the state it was computed from has moved on.\n",
         {
             {"block_hash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Block hash to validate"},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::BOOL, "valid", "Whether block validation passed"},
-                {RPCResult::Type::STR, "status", "Validation status message"},
-                {RPCResult::Type::NUM, "stabilization_transactions", "Number of stabilization transactions found"},
+                {RPCResult::Type::BOOL, "valid", "Whether the mint is well formed"},
+                {RPCResult::Type::STR, "status", "VALID, or the reason"},
+                {RPCResult::Type::NUM, "stabilization_transactions", "Number of currencies the block mints for"},
+                {RPCResult::Type::NUM, "mint_payments", "Number of payments"},
+                {RPCResult::Type::NUM, "mint_total", "Coins created, in units (100 per O)"},
             }
         },
         RPCExamples{
@@ -172,23 +176,20 @@ static RPCHelpMan validatestabilizationblock()
                 throw JSONRPCError(RPC_INTERNAL_ERROR, "Failed to read block from disk");
             }
             
-            // Validate stabilization transactions
+            // Read the mint the block carries (form only: see the help text)
             BlockValidationState state;
-            bool valid = g_stabilization_consensus_validator.ValidateStabilizationTransactions(
-                block, pindex->nHeight, state);
-            
-            // Count stabilization transactions
-            int stab_tx_count = 0;
-            for (const auto& tx : block.vtx) {
-                if (g_stabilization_coins_manager.IsStabilizationTransaction(*tx)) {
-                    stab_tx_count++;
-                }
-            }
+            OConsensus::CoinbaseMint mint;
+            bool valid = OConsensus::CheckBlockMint(block, pindex->nHeight, /*recompute=*/false, mint, state);
+            int stab_tx_count = static_cast<int>(mint.groups.size());
+            int mint_payments = 0;
+            for (const auto& group : mint.groups) mint_payments += static_cast<int>(group.second);
             
             UniValue result(UniValue::VOBJ);
             result.pushKV("valid", valid);
             result.pushKV("status", valid ? "VALID" : state.ToString());
             result.pushKV("stabilization_transactions", stab_tx_count);
+            result.pushKV("mint_payments", mint_payments);
+            result.pushKV("mint_total", mint.total);
             
             return result;
         },

@@ -15,6 +15,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <consensus/stabilization_mining.h>
+#include <consensus/o_coinbase_mint.h>
 #include <consensus/measurement_rewards.h>
 #include <consensus/currency_exchange.h>
 #include <measurement/measurement_system.h>
@@ -151,6 +152,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     pblock->nTime = TicksSinceEpoch<std::chrono::seconds>(NodeClock::now());
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
+    // O Blockchain (#16): in a block where a mint is due, its outputs travel
+    // in the reward transaction. Set aside the room the largest mint takes
+    // before choosing transactions.
+    if (OConsensus::ShouldTriggerStabilization(*pblock, nHeight)) {
+        nBlockWeight += OConsensus::MINT_RESERVED_WEIGHT;
+        nBlockSigOpsCost += OConsensus::MINT_RESERVED_SIGOPS_COST;
+    }
+
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     if (m_mempool) {
@@ -173,23 +182,27 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     coinbaseTx.vin[0].scriptSig = CScript() << nHeight << OP_0;
     Assert(nHeight > 0);
     coinbaseTx.nLockTime = static_cast<uint32_t>(nHeight - 1);
-    pblock->vtx[0] = MakeTransactionRef(std::move(coinbaseTx));
+    pblock->vtx[0] = MakeTransactionRef(coinbaseTx);
+
+    // O Blockchain (#16): the mint due in this block, as extra outputs of the
+    // reward transaction. Every node recomputes it and refuses a block whose
+    // reward transaction carries anything else.
+    {
+        // The recipients are drawn from a seed that holds the previous block's
+        // hash: it must be in the header before the mint is computed (the
+        // header is otherwise filled in further down), or a second node,
+        // which reads it from the finished block, draws other recipients.
+        pblock->hashPrevBlock = pindexPrev->GetBlockHash();
+        const std::vector<CTxOut> mint_outputs{OConsensus::g_stabilization_mining.ExpectedMintOutputs(*pblock, nHeight)};
+        if (!mint_outputs.empty()) {
+            coinbaseTx.vout.insert(coinbaseTx.vout.end(), mint_outputs.begin(), mint_outputs.end());
+            pblock->vtx[0] = MakeTransactionRef(std::move(coinbaseTx));
+            LogPrintf("O Mining: mint of %d outputs added to the reward transaction at height %d\n",
+                      static_cast<int>(mint_outputs.size()), nHeight);
+        }
+    }
     pblocktemplate->vchCoinbaseCommitment = m_chainstate.m_chainman.GenerateCoinbaseCommitment(*pblock, pindexPrev);
 
-    // O Blockchain: Add stabilization transactions if needed
-    if (OConsensus::ShouldTriggerStabilization(*pblock, nHeight)) {
-        auto stab_txs = OConsensus::g_stabilization_mining.CreateStabilizationTransactions(*pblock, nHeight);
-        
-        for (const auto& stab_tx : stab_txs) {
-            // Add stabilization transaction to block template
-            pblock->vtx.push_back(MakeTransactionRef(stab_tx));
-            nBlockTx++;
-        }
-        
-        LogPrintf("O Mining: Added %d stabilization transactions to block template at height %d\n",
-                  static_cast<int>(stab_txs.size()), nHeight);
-    }
-    
     // O Blockchain: Add measurement reward transactions
     auto measurement_reward_txs = OConsensus::g_measurement_rewards_manager.CreateMeasurementRewardTransactions(*pblock, nHeight);
     
