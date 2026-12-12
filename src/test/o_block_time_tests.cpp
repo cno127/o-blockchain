@@ -1,0 +1,391 @@
+// Copyright (c) 2026 The O Blockchain Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// What a block writes must be the same on every node. So block processing
+// judges every date against the time of the block, never against the clock of
+// the node; a query writes nothing to the shared databases; and computing the
+// stabilization payments a block must carry changes nothing, however often it
+// is done.
+//
+// Found by the second-model review of 12 December 2026:
+//  - an invitation was stored as expired or not, and a measurement accepted or
+//    not, by the node's clock;
+//  - asking for a user's status wrote "expired" into the identity database;
+//  - every computation of the expected stabilization payments added to the
+//    history and to the totals, stamped with the node's clock.
+
+#include <chain.h>
+#include <chainparams.h>
+#include <consensus/brightid_integration.h>
+#include <consensus/o_block_undo.h>
+#include <consensus/o_brightid_db.h>
+#include <consensus/o_tx_validation.h>
+#include <consensus/stabilization_consensus.h>
+#include <consensus/stabilization_mining.h>
+#include <consensus/validation.h>
+#include <key.h>
+#include <measurement/measurement_system.h>
+#include <measurement/o_measurement_db.h>
+#include <node/miner.h>
+#include <pow.h>
+#include <primitives/block.h>
+#include <primitives/o_transactions.h>
+#include <primitives/transaction.h>
+#include <pubkey.h>
+#include <script/script.h>
+#include <test/util/setup_common.h>
+#include <uint256.h>
+#include <util/strencodings.h>
+#include <util/time.h>
+#include <validation.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using OConsensus::g_stabilization_mining;
+
+constexpr int64_t DAY{24 * 60 * 60};
+const std::string USER_KEY{"block_time_test_user"};
+
+struct OBlockTimeSetup : public RegTestingSetup {
+    std::unique_ptr<OConsensus::CIdentityUserDB> m_previous_identity_db;
+    std::unique_ptr<OMeasurement::CMeasurementDB> m_previous_measurement_db;
+    CPubKey m_user;
+    COutPoint m_spendable;   //!< coinbase output of block 1, an OP_TRUE script
+    CAmount m_spendable_value{0};
+
+    OBlockTimeSetup()
+    {
+        m_previous_identity_db = std::move(OConsensus::g_brightid_db);
+        m_previous_measurement_db = std::move(OMeasurement::g_measurement_db);
+        OConsensus::g_brightid_db = std::make_unique<OConsensus::CIdentityUserDB>(1 << 20, /*memory_only=*/true, /*wipe_data=*/false);
+        OMeasurement::g_measurement_db = std::make_unique<OMeasurement::CMeasurementDB>(1 << 20, /*memory_only=*/true, /*wipe_data=*/false);
+        g_stabilization_mining.ClearMemoryForTest();
+
+        m_user = AddUser(USER_KEY, /*expires=*/4000000000);
+
+        // 101 blocks: the coinbase of block 1 can be spent in block 102.
+        for (int i = 0; i < 101; ++i) {
+            const auto block{NewBlock({})};
+            BOOST_REQUIRE(Submit(block));
+            if (i == 0) {
+                m_spendable = COutPoint{block->vtx[0]->GetHash(), 0};
+                m_spendable_value = block->vtx[0]->vout[0].nValue;
+            }
+        }
+        BOOST_REQUIRE_EQUAL(Height(), 101);
+    }
+
+    ~OBlockTimeSetup()
+    {
+        SetMockTime(0);
+        g_stabilization_mining.ClearMemoryForTest();
+        OConsensus::g_brightid_db = std::move(m_previous_identity_db);
+        OMeasurement::g_measurement_db = std::move(m_previous_measurement_db);
+    }
+
+    //! A verified user born in the United States whose verification runs until `expires`.
+    CPubKey AddUser(const std::string& address, int64_t expires)
+    {
+        const CPubKey key{GenerateRandomKey().GetPubKey()};
+        VerifiedUser user;
+        user.brightid_address = address;
+        user.context_id = "USA:OUSD";
+        user.status = BrightIDStatus::VERIFIED;
+        user.verification_timestamp = 1700000000;
+        user.expiration_timestamp = expires;
+        user.is_active = true;
+        BOOST_REQUIRE(OConsensus::g_brightid_db->WriteUser(address, user));
+        BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses(address, HexStr(key)));
+        return key;
+    }
+
+    int Height() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveHeight()); }
+    int64_t TipTime() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockTime()); }
+
+    std::pair<uint256, uint256> StateHashes() const
+    {
+        return {OConsensus::g_brightid_db->GetStateHash(), OMeasurement::g_measurement_db->GetStateHash()};
+    }
+
+    OTransactions::CMeasurementInviteData Invite(const uint256& invite_id, const CPubKey& user, int64_t created, int64_t expires) const
+    {
+        OTransactions::CMeasurementInviteData data;
+        data.invite_id = invite_id;
+        data.invited_user = user;
+        data.measurement_type = 0x02;
+        data.currency_code = "USD";
+        data.created_at = created;
+        data.expires_at = expires;
+        data.block_height = 102;
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }
+
+    OTransactions::CWaterPriceMeasurementData Water(const uint256& invite_id, const CPubKey& user, int64_t when) const
+    {
+        OTransactions::CWaterPriceMeasurementData data;
+        data.currency_code = "USD";
+        data.price = 1500000;
+        data.measurer = user;
+        data.timestamp = when;
+        data.invite_id = invite_id;
+        data.proof_type = "url";
+        data.proof_data = "https://example.org/water-1l";
+        data.signature = {0x01};
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }
+
+    //! The invitation as block processing would have stored it earlier.
+    void StoreInvite(const uint256& invite_id, const CPubKey& user, int64_t expires)
+    {
+        OMeasurement::MeasurementInvite invite;
+        invite.invite_id = invite_id;
+        invite.invited_user = user;
+        invite.type = OMeasurement::MeasurementType::WATER_PRICE;
+        invite.currency_code = "USD";
+        invite.created_at = expires - 7 * DAY;
+        invite.expires_at = expires;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite_id, invite));
+    }
+
+    //! A transaction spending the mature coinbase and carrying one O message.
+    CMutableTransaction Carry(const CScript& message) const
+    {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(m_spendable);
+        tx.vout.emplace_back(0, message);
+        tx.vout.emplace_back(m_spendable_value - 10000, CScript() << OP_TRUE);
+        return tx;
+    }
+
+    //! A block on the tip holding the given transactions, dated `block_time` when given.
+    std::shared_ptr<CBlock> NewBlock(const std::vector<CMutableTransaction>& txs, int64_t block_time = 0)
+    {
+        node::BlockAssembler::Options options;
+        options.coinbase_output_script = CScript() << OP_TRUE;
+        auto block = std::make_shared<CBlock>(
+            node::BlockAssembler{m_node.chainman->ActiveChainstate(), m_node.mempool.get(), options}.CreateNewBlock()->block);
+        for (const auto& tx : txs) block->vtx.push_back(MakeTransactionRef(tx));
+        if (block_time != 0) block->nTime = static_cast<uint32_t>(block_time);
+        node::RegenerateCommitments(*block, *m_node.chainman);
+        while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) ++block->nNonce;
+        return block;
+    }
+
+    //! Hand the block to the node. True if the tip moved to it.
+    bool Submit(const std::shared_ptr<CBlock>& block)
+    {
+        bool new_block{false};
+        m_node.chainman->ProcessNewBlock(block, /*force_processing=*/true, /*min_pow_checked=*/true, &new_block);
+        LOCK(m_node.chainman->GetMutex());
+        return m_node.chainman->ActiveChain().Tip()->GetBlockHash() == block->GetHash();
+    }
+
+    //! Take the tip off the chain, then put it back: the node processes the same block again.
+    void DisconnectTip()
+    {
+        CBlockIndex* tip{WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip())};
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().InvalidateBlock(state, tip), state.ToString());
+        m_removed = tip;
+    }
+    void ReconnectTip()
+    {
+        {
+            LOCK(cs_main);
+            m_node.chainman->ActiveChainstate().ResetBlockFailureFlags(m_removed);
+        }
+        BlockValidationState state;
+        BOOST_REQUIRE_MESSAGE(m_node.chainman->ActiveChainstate().ActivateBestChain(state), state.ToString());
+    }
+    CBlockIndex* m_removed{nullptr};
+};
+
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(o_block_time_tests, OBlockTimeSetup)
+
+// The same block, processed by a node whose clock is on time and by a node
+// whose clock is a month ahead, writes the same thing.
+BOOST_AUTO_TEST_CASE(an_invitation_is_stored_alike_whatever_the_clock)
+{
+    const int64_t block_time{TipTime() + 600};
+    const uint256 invite_id{uint256::ONE};
+    const auto invite{Invite(invite_id, m_user, /*created=*/block_time - 100, /*expires=*/block_time + DAY)};
+    const auto before{StateHashes()};
+
+    SetMockTime(block_time);
+    BOOST_REQUIRE(Submit(NewBlock({Carry(invite.ToScript())}, block_time)));
+    const auto stored_on_time{OMeasurement::g_measurement_db->ReadInvite(invite_id)};
+    BOOST_REQUIRE(stored_on_time.has_value());
+    BOOST_CHECK(!stored_on_time->is_expired);
+    const auto on_time{StateHashes()};
+    BOOST_CHECK(on_time != before);
+
+    DisconnectTip();
+    BOOST_REQUIRE(StateHashes() == before);
+
+    SetMockTime(block_time + 30 * DAY); // past the invitation's expiry
+    ReconnectTip();
+    BOOST_REQUIRE_EQUAL(Height(), 102);
+    const auto stored_late{OMeasurement::g_measurement_db->ReadInvite(invite_id)};
+    BOOST_REQUIRE(stored_late.has_value());
+    BOOST_CHECK(!stored_late->is_expired);
+    BOOST_CHECK_MESSAGE(StateHashes() == on_time, "a node with a late clock stored something else for the same block");
+}
+
+// A measurement whose invitation was still valid at the time of its block is
+// accepted by a node that processes the block a month later (a node catching
+// up with the chain, for instance).
+BOOST_AUTO_TEST_CASE(a_measurement_is_accepted_by_the_time_of_its_block)
+{
+    const int64_t block_time{TipTime() + 600};
+    const uint256 invite_id{uint256::ONE};
+    StoreInvite(invite_id, m_user, /*expires=*/block_time + DAY);
+    const auto water{Water(invite_id, m_user, block_time - 50)};
+
+    SetMockTime(block_time + 30 * DAY);
+    BOOST_REQUIRE(Submit(NewBlock({Carry(water.ToScript())}, block_time)));
+    BOOST_CHECK_MESSAGE(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value(),
+                        "the measurement was refused because of the node's clock");
+}
+
+// The other way round: an invitation that has expired by the time of the block
+// is refused, even on a node whose clock is behind.
+BOOST_AUTO_TEST_CASE(an_expired_invitation_is_refused_by_the_time_of_the_block)
+{
+    const int64_t expires{TipTime() + DAY};
+    const uint256 invite_id{uint256::ONE};
+    StoreInvite(invite_id, m_user, expires);
+    const auto water{Water(invite_id, m_user, expires - 50)};
+    const CTransaction tx{Carry(water.ToScript())};
+
+    SetMockTime(expires - 1000); // this node's clock says: not expired yet
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(invite_id, m_user, /*block_time=*/expires));     // the last second
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, m_user, /*block_time=*/expires + 1));
+    BOOST_CHECK(!OConsensus::ProcessWaterPriceMeasurement(water, tx, 102, /*block_time=*/expires + 1));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_CHECK(OConsensus::ProcessWaterPriceMeasurement(water, tx, 102, /*block_time=*/expires));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+
+    // Somebody else's invitation stays refused.
+    const CPubKey other{AddUser("block_time_other_user", 4000000000)};
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, other, /*block_time=*/expires));
+}
+
+// A verification that has run out by the time of the block does not count,
+// whatever the clock of the node says.
+BOOST_AUTO_TEST_CASE(a_verification_counts_until_it_runs_out_by_block_time)
+{
+    const int64_t runs_out{TipTime() + DAY};
+    const CPubKey user{AddUser("block_time_short_user", runs_out)};
+
+    SetMockTime(runs_out + 30 * DAY); // clock: long expired
+    BOOST_CHECK(OConsensus::IsMeasurerVerified(user, /*block_time=*/runs_out - 1));
+    BOOST_CHECK(OConsensus::IsMeasurerVerified(user, /*block_time=*/runs_out));
+    SetMockTime(runs_out - 30 * DAY); // clock: far from expired
+    BOOST_CHECK(!OConsensus::IsMeasurerVerified(user, /*block_time=*/runs_out + 1));
+    BOOST_CHECK(OConsensus::IsMeasurerVerified(m_user, /*block_time=*/runs_out + 1)); // another user, still verified
+    BOOST_CHECK(!OConsensus::IsMeasurerVerified(GenerateRandomKey().GetPubKey(), runs_out - 1)); // unknown key
+
+    // An invitation for that user is stored before, refused after.
+    const auto early{Invite(uint256::ONE, user, runs_out - 100, runs_out + DAY)};
+    const CTransaction tx{Carry(early.ToScript())};
+    BOOST_CHECK(!OConsensus::ProcessMeasurementInvite(early, tx, 102, /*block_time=*/runs_out + 1));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256::ONE).has_value());
+    BOOST_CHECK(OConsensus::ProcessMeasurementInvite(early, tx, 102, /*block_time=*/runs_out));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(uint256::ONE).has_value());
+
+    // The rule in one place, also used to let a run-out verification be renewed.
+    VerifiedUser record{*OConsensus::g_brightid_db->ReadUser("block_time_short_user")};
+    BOOST_CHECK(OConsensus::VerificationRunsAt(record, runs_out));
+    BOOST_CHECK(!OConsensus::VerificationRunsAt(record, runs_out + 1));
+}
+
+// Asking for a user's status answers "expired" and writes nothing.
+BOOST_AUTO_TEST_CASE(a_status_query_writes_nothing)
+{
+    const int64_t runs_out{TipTime() + DAY};
+    AddUser("block_time_short_user", runs_out);
+    const auto before{StateHashes()};
+
+    SetMockTime(runs_out + 10);
+    const auto answer{g_brightid_integration.GetUserStatus("block_time_short_user")};
+    BOOST_REQUIRE(answer.has_value());
+    BOOST_CHECK(answer->status == BrightIDStatus::EXPIRED);
+    BOOST_CHECK(!answer->is_active);
+    BOOST_CHECK_MESSAGE(StateHashes() == before, "a query changed the identity database");
+    BOOST_CHECK(OConsensus::g_brightid_db->ReadUser("block_time_short_user")->status == BrightIDStatus::VERIFIED);
+
+    SetMockTime(runs_out - 10);
+    BOOST_CHECK(g_brightid_integration.GetUserStatus("block_time_short_user")->status == BrightIDStatus::VERIFIED);
+}
+
+// Computing the stabilization payments a block must carry changes nothing,
+// however often it is done. The history is kept once, for a block that joined
+// the chain, dated with the block's time, and removed when the block leaves.
+BOOST_AUTO_TEST_CASE(computing_the_expected_payments_changes_nothing)
+{
+    for (int i = 0; i < 11; ++i) AddUser("block_time_recipient_" + std::string(1, static_cast<char>('a' + i)), 4000000000);
+    // The block is built first: while a currency is unstable the node cannot
+    // build a block at all (a mint cannot be carried by a block yet, issue #16).
+    const auto block{NewBlock({})};
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, 0);
+    g_stabilization_mining.UpdateStabilityStatus("OEUR", 1.0, 1.5, 1.0, -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    const int height{102};
+
+    const auto first{g_stabilization_mining.CreateStabilizationTransactions(*block, height)};
+    BOOST_REQUIRE_EQUAL(first.size(), 1U);
+    const auto second{g_stabilization_mining.CreateStabilizationTransactions(*block, height)};
+    const auto third{OConsensus::g_stabilization_consensus_validator.CalculateExpectedStabilizationTransactions(*block, height)};
+    BOOST_REQUIRE_EQUAL(second.size(), 1U);
+    BOOST_REQUIRE_EQUAL(third.size(), 1U);
+    BOOST_CHECK(first[0].GetHash() == second[0].GetHash());
+    BOOST_CHECK(first[0].GetHash() == third[0].GetHash());
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_transactions, 0);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_coins_created, 0);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetTotalCoinsCreated("OEUR"), 0);
+    BOOST_CHECK(g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000).empty());
+
+    // The block joins the chain (the step the node runs once the block is accepted).
+    CAmount paid{0};
+    for (const auto& out : first[0].vout) paid += out.nValue;
+    const uint256 hash{block->GetHash()};
+    const int64_t block_time{TipTime() + 600};
+    CBlockIndex index;
+    index.nHeight = height;
+    index.nTime = static_cast<uint32_t>(block_time);
+    index.phashBlock = &hash;
+    SetMockTime(block_time + 30 * DAY);
+    BOOST_REQUIRE(OConsensus::ApplyOBlockState(*block, &index));
+    auto history{g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000)};
+    BOOST_REQUIRE_EQUAL(history.size(), 1U);
+    BOOST_CHECK(history[0].tx_id == first[0].GetHash());
+    BOOST_CHECK_EQUAL(history[0].timestamp, block_time); // not the node's clock
+    BOOST_CHECK_EQUAL(history[0].coins_created, paid);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_transactions, 1);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetTotalCoinsCreated("OEUR"), paid);
+
+    // The same block applied again (after an unclean stop) is counted once.
+    BOOST_REQUIRE(OConsensus::ApplyOBlockState(*block, &index));
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_transactions, 1);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_coins_created, paid);
+
+    // The block leaves the chain.
+    BOOST_REQUIRE(OConsensus::UndoOBlockState(hash));
+    BOOST_CHECK(g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000).empty());
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_transactions, 0);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_coins_created, 0);
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_recipients, 0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

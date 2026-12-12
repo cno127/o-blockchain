@@ -142,6 +142,7 @@ add_executable(test_bitcoin
   o_relay_size_tests.cpp
   o_monetary_state_tests.cpp
   o_state_on_accept_tests.cpp
+  o_block_time_tests.cpp
   o_transactions_envelope_tests.cpp
   o_layer2_tests.cpp
   o_basic_income_tests.cpp
