@@ -70,6 +70,9 @@ inline constexpr Units MAX_AMOUNT{4'000'000'000'000'000'000};
 inline constexpr Quantity MAX_CAP{4'000'000'000'000'000'000};
 inline constexpr int SHARE_TOTAL{10000};
 inline constexpr int MAX_STAGES{16};
+/** A claim is never accepted on one confirmation alone (decided 12 December 2026:
+ *  two or three points). Two is the least a contract may ask for. */
+inline constexpr int MIN_VALIDATION_POINTS{2};
 inline constexpr int MAX_VALIDATION_POINTS{64};
 /** Times are seconds since 1970-01-01 00:00:00 UTC, as a block carries them. */
 inline constexpr int64_t MIN_TIME{0};
@@ -93,7 +96,7 @@ struct Terms {
     uint32_t category{0};
     Units price_per_unit{0};        //!< in the reference, the same for every country
     std::vector<int> stage_shares;  //!< ten-thousandths, adding up to SHARE_TOTAL
-    int validation_points{0};       //!< confirmations each claim needs
+    int validation_points{0};       //!< confirmations each claim needs, MIN_VALIDATION_POINTS at least
 
     friend bool operator==(const Terms& a, const Terms& b) = default;
 };

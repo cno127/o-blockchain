@@ -17,13 +17,42 @@
 
 /** Currency Exchange Configuration */
 namespace ExchangeConfig {
+    // Pairs with a fiat currency only. Between two O currencies the rate is
+    // fixed by rule and a proposed rate has no margin (see IsRuleRate).
     static constexpr double MAX_RATE_DEVIATION = 0.01;        // 1% maximum deviation from measured rate
+    // An exchange transaction carries its rate with six decimals.
+    static constexpr int64_t RATE_UNITS = 1000000;
     static constexpr int MIN_CONFIRMATIONS = 1;               // Minimum confirmations for exchange
     static constexpr int64_t MIN_EXCHANGE_AMOUNT = 100;       // 1.00 O minimum exchange amount
     static constexpr int64_t MAX_EXCHANGE_AMOUNT = 100000000; // 1,000,000.00 O maximum exchange amount
     static constexpr int RATE_VALIDITY_HOURS = 24;            // Exchange rate valid for 24 hours
     // Note: No MIN_MEASUREMENTS_FOR_RATE - measurement system guarantees quality through invitation system
+    // Days of water-price measurements behind the rate between two O currencies.
+    // The same window as the stability check of a currency (measurement_helpers.cpp).
+    static constexpr int REFERENCE_WATER_PRICE_DAYS = 7;
 }
+
+/**
+ * The rate between two O currencies (rule decided 12 December 2026).
+ *
+ * It is the ratio of the two measured water prices, each in its own fiat
+ * currency, and nothing else: no fiat exchange rate enters.
+ *
+ *   1 O_from = (to_water_price / from_water_price) O_to
+ *
+ * Example: water at 1.50 dollars and at 15 pesos gives 1 OUSD = 10 OMXN.
+ * Both prices must be on the same scale (hundredths of the fiat unit, say).
+ * Returns 0 when a price is missing or not positive.
+ */
+double WaterPriceParityRate(double from_water_price, double to_water_price);
+
+/** Is `proposed` the rate the rule gives? (decided 12 December 2026: the rate
+ *  between two O currencies is fixed by rule, so there is no margin.)
+ *
+ *  A transaction carries a rate with six decimals, and the rule's rate is a
+ *  division that seldom ends there (1.20 / 1.50 does, 1 / 3 does not). The two
+ *  are the same when they are the same number written with six decimals. */
+bool IsRuleRate(double proposed_rate, double rule_rate);
 
 /** Currency Exchange Transaction Structure */
 struct CurrencyExchange {
@@ -153,15 +182,18 @@ public:
     
     // ===== Cross-O Currency Exchange Rate Calculation =====
     
-    /** Calculate exchange rate between two O currencies via fiat currency bridge */
+    /** Rate between two O currencies: the ratio of their measured water prices
+     *  (WaterPriceParityRate). No value when either water price is not known.
+     *  A currency whose fiat currency has disappeared exchanges 1:1 with every
+     *  other O currency (decided 12 December 2026). */
     std::optional<double> CalculateOCurrencyExchangeRate(
         const std::string& from_o_currency,
         const std::string& to_o_currency) const;
     
-    /** Get fiat exchange rate between two fiat currencies */
-    std::optional<double> GetFiatExchangeRate(
-        const std::string& from_fiat,
-        const std::string& to_fiat) const;
+    /** The measured water price of a fiat currency used for that rate: the
+     *  average of the last REFERENCE_WATER_PRICE_DAYS days, when there are
+     *  enough measurements for it to be significant. */
+    std::optional<double> ReferenceWaterPrice(const std::string& fiat_currency) const;
     
     /** Check if currency is an O currency */
     bool IsOCurrency(const std::string& currency) const;

@@ -277,10 +277,14 @@ void CurrencyDisappearanceHandler::UpdateOOnlyStability(const std::string& curre
 
 std::optional<double> CurrencyDisappearanceHandler::CalculateFallbackExchangeRate(const std::string& from_currency,
                                                                                  const std::string& to_currency) const {
-    // Check if both currencies are O_ONLY
-    if (g_currency_lifecycle_manager.IsOOnlyCurrency(from_currency) && 
-        g_currency_lifecycle_manager.IsOOnlyCurrency(to_currency)) {
-        return 1.0; // 1:1 exchange rate for O_ONLY currencies
+    // Decided 12 December 2026: a currency whose fiat has disappeared exchanges
+    // 1:1 with every other O currency, not only with another one of its kind.
+    // (Against a fiat currency it trades at whatever supply and demand give.)
+    const bool from_o_only = g_currency_lifecycle_manager.IsOOnlyCurrency(from_currency);
+    const bool to_o_only = g_currency_lifecycle_manager.IsOOnlyCurrency(to_currency);
+    const auto is_o = [](const std::string& code) { return code.length() == 4 && code[0] == 'O'; };
+    if ((from_o_only && (to_o_only || is_o(to_currency))) || (to_o_only && is_o(from_currency))) {
+        return 1.0;
     }
     
     // Try to get fallback data for from_currency
@@ -298,8 +302,10 @@ std::optional<double> CurrencyDisappearanceHandler::CalculateFallbackExchangeRat
         }
     }
     
-    // Use global water price average as last resort
-    return CalculateGlobalWaterPriceAverage();
+    // Nothing is known about this pair: no rate. (This used to answer 1.0, a
+    // placeholder, for any pair, a fiat currency included. Only the rule gives
+    // 1:1, and only between O currencies; see the top of this function.)
+    return std::nullopt;
 }
 
 std::optional<double> CurrencyDisappearanceHandler::CalculateFallbackWaterPrice(const std::string& currency) const {

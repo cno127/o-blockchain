@@ -7,6 +7,7 @@
 
 #include <consensus/brightid_integration.h>
 #include <consensus/validation.h>
+#include <measurement/measurement_system.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 
@@ -31,6 +32,14 @@ namespace OConsensus {
  * @return true if all O transactions are valid, false otherwise
  */
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex);
+
+/** The record kept for a water price carried by a transaction. The price keeps
+ *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height);
+
+/** The record kept for an exchange rate carried by a transaction. The rate is
+ *  kept as a plain number (1.5), the scale of a water price average. */
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height);
 
 /**
  * Validate and process a user verification transaction

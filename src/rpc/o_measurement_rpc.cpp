@@ -34,7 +34,7 @@ static RPCHelpMan getaveragewaterprice()
             RPCResult::Type::OBJ, "", "",
             {
                 {RPCResult::Type::STR, "currency", "Currency code"},
-                {RPCResult::Type::NUM, "average_price", "Average price"},
+                {RPCResult::Type::NUM, "average_price", "Average price, in fiat units (1.50 for $1.50)"},
                 {RPCResult::Type::NUM, "days", "Number of days in calculation"},
                 {RPCResult::Type::NUM, "measurement_count", "Number of measurements used"},
             }
@@ -1006,7 +1006,7 @@ static RPCHelpMan submitwaterpricewithvalidation()
             WaterPriceMeasurement measurement;
             measurement.measurement_id = GetRandHash();
             measurement.currency_code = currency;
-            measurement.price = static_cast<int64_t>(price * 100); // Convert to cents
+            measurement.price = WaterPriceFromFiat(price); // rounded, not cut: 1.15 is 1,150,000
             measurement.source = source;
             measurement.timestamp = request.params[6].isNull() ? GetTime() : request.params[6].getInt<int64_t>();
             measurement.block_height = 0; // Will be set when mined

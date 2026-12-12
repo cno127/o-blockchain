@@ -183,6 +183,53 @@ bool ProcessUserVerification(
     return true;
 }
 
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height)
+{
+    OMeasurement::WaterPriceMeasurement measurement;
+    measurement.measurement_id = data.GetHash();
+    measurement.submitter = data.measurer.GetPubKey();
+    measurement.currency_code = data.currency_code;
+    measurement.price = data.price;  // millionths of the fiat unit, as carried (WATER_PRICE_UNITS)
+    measurement.volume = 1.0;  // Normalized to 1 liter
+    measurement.volume_unit = "L";
+    measurement.price_per_liter = data.price;
+    measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
+    measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
+    measurement.proof_image_hash = "";  // Could extract from GPS proof data
+    measurement.timestamp = data.timestamp;
+    measurement.block_height = height;
+    measurement.is_validated = true;  // Validated by blockchain consensus
+    measurement.validators = {};  // No additional validators needed (blockchain validated)
+    measurement.confidence_score = 1.0;  // Maximum confidence (in blockchain)
+    measurement.invite_id = data.invite_id;
+    measurement.source = (data.proof_type == "url") ? 
+        OMeasurement::MeasurementSource::USER_ONLINE : 
+        OMeasurement::MeasurementSource::USER_OFFLINE;
+    // auto_validation will be default-initialized
+    return measurement;
+}
+
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height)
+{
+    OMeasurement::ExchangeRateMeasurement measurement;
+    measurement.measurement_id = data.GetHash();
+    measurement.submitter = data.measurer.GetPubKey();
+    measurement.from_currency = data.from_currency;
+    measurement.to_currency = data.to_currency;
+    measurement.exchange_rate = data.GetRateAsDouble();
+    measurement.location = "";  // No location for exchange rates
+    measurement.source_url = data.proof_data;  // URL proof
+    measurement.proof_image_hash = "";
+    measurement.timestamp = data.timestamp;
+    measurement.block_height = height;
+    measurement.is_validated = true;  // Validated by blockchain consensus
+    measurement.validators = {};  // No additional validators needed
+    measurement.invite_id = data.invite_id;
+    measurement.source = OMeasurement::MeasurementSource::USER_ONLINE;
+    // auto_validation will be default-initialized
+    return measurement;
+}
+
 bool ProcessWaterPriceMeasurement(
     const OTransactions::CWaterPriceMeasurementData& data,
     const CTransaction& tx,
@@ -220,27 +267,7 @@ bool ProcessWaterPriceMeasurement(
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        OMeasurement::WaterPriceMeasurement measurement;
-        measurement.measurement_id = data.GetHash();
-        measurement.submitter = data.measurer.GetPubKey();
-        measurement.currency_code = data.currency_code;
-        measurement.price = data.price;  // Already in smallest unit
-        measurement.volume = 1.0;  // Normalized to 1 liter
-        measurement.volume_unit = "L";
-        measurement.price_per_liter = data.price;
-        measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
-        measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
-        measurement.proof_image_hash = "";  // Could extract from GPS proof data
-        measurement.timestamp = data.timestamp;
-        measurement.block_height = height;
-        measurement.is_validated = true;  // Validated by blockchain consensus
-        measurement.validators = {};  // No additional validators needed (blockchain validated)
-        measurement.confidence_score = 1.0;  // Maximum confidence (in blockchain)
-        measurement.invite_id = data.invite_id;
-        measurement.source = (data.proof_type == "url") ? 
-            OMeasurement::MeasurementSource::USER_ONLINE : 
-            OMeasurement::MeasurementSource::USER_OFFLINE;
-        // auto_validation will be default-initialized
+        const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height)};
         
         OJournalWaterPrice(measurement.measurement_id);
         if (!OMeasurement::g_measurement_db->WriteWaterPrice(measurement.measurement_id, measurement)) {
@@ -287,22 +314,7 @@ bool ProcessExchangeRateMeasurement(
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        OMeasurement::ExchangeRateMeasurement measurement;
-        measurement.measurement_id = data.GetHash();
-        measurement.submitter = data.measurer.GetPubKey();
-        measurement.from_currency = data.from_currency;
-        measurement.to_currency = data.to_currency;
-        measurement.exchange_rate = data.GetRateAsDouble();
-        measurement.location = "";  // No location for exchange rates
-        measurement.source_url = data.proof_data;  // URL proof
-        measurement.proof_image_hash = "";
-        measurement.timestamp = data.timestamp;
-        measurement.block_height = height;
-        measurement.is_validated = true;  // Validated by blockchain consensus
-        measurement.validators = {};  // No additional validators needed
-        measurement.invite_id = data.invite_id;
-        measurement.source = OMeasurement::MeasurementSource::USER_ONLINE;
-        // auto_validation will be default-initialized
+        const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height)};
         
         OJournalExchangeRate(measurement.measurement_id);
         if (!OMeasurement::g_measurement_db->WriteExchangeRate(measurement.measurement_id, measurement)) {
