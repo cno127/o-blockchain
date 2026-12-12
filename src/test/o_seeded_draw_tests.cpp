@@ -33,6 +33,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <set>
 #include <string>
@@ -187,6 +188,40 @@ BOOST_AUTO_TEST_CASE(the_same_block_gives_the_same_mint_each_time)
     std::vector<Txid> ids;
     for (const auto& tx : mint) ids.push_back(tx.GetHash());
     BOOST_CHECK(seen.count(ids) == 1);
+}
+
+// Decided 12 December 2026: the mint pays the formula. What the transactions
+// pay out is the amount the formula gives: no minimum and no maximum per
+// recipient, and nothing lost when the amount does not divide evenly.
+BOOST_AUTO_TEST_CASE(the_mint_pays_exactly_the_formula)
+{
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(STABLE_CURRENCY, 1.0, 1.0, 1.0, 0);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0,
+                                                             -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    // A large mint (far more than 100 O each), an uneven one, and a tiny one
+    // (fewer units than recipients).
+    for (const CAmount value : {CAmount{400'000'060}, CAmount{2'000'140}, CAmount{140}}) {
+        CBlock block{CoinbaseOnlyBlock(1, 7)};
+        CMutableTransaction coinbase{*block.vtx[0]};
+        coinbase.vout[0].nValue = value;
+        block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+
+        const CAmount due{OConsensus::g_stabilization_mining.CalculateCoinsForCurrency(UNSTABLE_CURRENCY, block, 1)};
+        BOOST_REQUIRE(due > 0);
+        const auto mint{OConsensus::g_stabilization_mining.CreateStabilizationTransactions(block, 1)};
+        BOOST_REQUIRE_EQUAL(mint.size(), 1U);
+        CAmount paid{0};
+        CAmount smallest{mint[0].vout.at(0).nValue}, largest{0};
+        for (const auto& out : mint[0].vout) {
+            BOOST_CHECK(out.nValue > 0);
+            paid += out.nValue;
+            smallest = std::min(smallest, out.nValue);
+            largest = std::max(largest, out.nValue);
+        }
+        BOOST_CHECK_MESSAGE(paid == due, "block value " + std::to_string(value) + ": the formula gives " + std::to_string(due) +
+                                         ", the transaction pays " + std::to_string(paid));
+        BOOST_CHECK(largest - smallest <= 1); // equal shares, the remainder one unit at a time
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

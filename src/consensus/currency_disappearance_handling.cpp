@@ -5,6 +5,7 @@
 
 #include <consensus/currency_disappearance_handling.h>
 #include <consensus/currency_lifecycle.h>
+#include <consensus/o_stability.h>
 #include <logging.h>
 #include <util/time.h>
 #include <util/strencodings.h>
@@ -204,14 +205,15 @@ bool CurrencyDisappearanceHandler::ValidateOOnlyCurrency(const std::string& curr
     // For O_ONLY currencies:
     // - Water price should equal 1.0 O (measured, not fixed)
     // - Exchange rate with other O currencies should be 1:1 (fixed)
-    const double WATER_PRICE_TOLERANCE = 0.10;  // 10% tolerance (same as regular currencies)
-    const double EXCHANGE_RATE_TOLERANCE = 0.01; // 1% tolerance (fixed at 1:1)
+    // Decided 12 December 2026: the fiat is gone, so stability is judged on the
+    // water price measured in O against 1, with the threshold of every currency.
+    const double WATER_PRICE_TOLERANCE = OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
     
     // Check if measured water price in O coin deviates from target 1.00 O
     bool water_price_stable = std::abs(measured_water_price_in_o - 1.0) <= WATER_PRICE_TOLERANCE;
     
     // Exchange rate should always be 1:1 for O_ONLY currencies
-    bool exchange_rate_stable = std::abs(exchange_rate - 1.0) <= EXCHANGE_RATE_TOLERANCE;
+    bool exchange_rate_stable = exchange_rate == 1.0; // 1:1 by rule, no margin
     
     LogPrintf("O Currency Disappearance: O_ONLY currency %s validation - "
               "Measured water price: %.3f O (target: 1.000 O, stable: %s), "
@@ -248,8 +250,8 @@ void CurrencyDisappearanceHandler::UpdateOOnlyStability(const std::string& curre
     m_o_only_stability[currency] = {measured_water_price_in_o, exchange_rate};
     
     // Validate against target 1.00 O
-    bool water_price_stable = std::abs(measured_water_price_in_o - 1.0) <= 0.10; // 10% tolerance
-    bool exchange_rate_stable = std::abs(exchange_rate - 1.0) <= 0.01; // 1% tolerance
+    bool water_price_stable = std::abs(measured_water_price_in_o - 1.0) <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
+    bool exchange_rate_stable = exchange_rate == 1.0; // 1:1 by rule, no margin
     
     g_currency_lifecycle_manager.UpdateOOnlyStability(currency, water_price_stable, exchange_rate_stable);
     
@@ -351,11 +353,11 @@ bool CurrencyDisappearanceHandler::IsEmergencyStabilizationNeeded(const std::str
     double measured_water_price = it->second.first;
     double deviation = std::abs(measured_water_price - 1.0);
     
-    // Trigger stabilization if water price deviates more than 10% from 1.00 O
-    return deviation > 0.10;
+    // Unstable past the threshold of every currency, around 1.00 O
+    return deviation > OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
 }
 
-CAmount CurrencyDisappearanceHandler::GetEmergencyStabilizationAmount(const std::string& currency) const {
+CAmount CurrencyDisappearanceHandler::GetEmergencyStabilizationAmount(const std::string& currency, CAmount transaction_volume) const {
     if (!IsEmergencyStabilizationNeeded(currency)) {
         return 0;
     }
@@ -365,15 +367,10 @@ CAmount CurrencyDisappearanceHandler::GetEmergencyStabilizationAmount(const std:
     double measured_water_price = stability_metrics.first;
     double deviation = std::abs(measured_water_price - 1.0);
     
-    // More deviation = more stabilization needed
-    CAmount base_stabilization = OAmount::O(1000); // 1000.00 O base
-    CAmount deviation_multiplier = static_cast<CAmount>(deviation * 10000); // Scale deviation
-    
-    CAmount emergency_amount = base_stabilization + deviation_multiplier;
-    
-    // Cap at 100,000 O
-    CAmount max_amount = OAmount::O(100000); // 100,000.00 O
-    return std::min(emergency_amount, max_amount);
+    // The same formula as every currency (decided 12 December 2026): the gap
+    // times the transaction volume. The theoretical value is 1 O, so the gap
+    // is |measured - 1|. No base amount, no cap.
+    return OConsensus::MintForGap(transaction_volume, deviation);
 }
 
 // ===== Private Helper Functions =====

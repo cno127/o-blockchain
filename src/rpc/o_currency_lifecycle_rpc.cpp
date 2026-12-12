@@ -6,6 +6,10 @@
 #include <rpc/o_currency_lifecycle_rpc.h>
 #include <consensus/currency_lifecycle.h>
 #include <consensus/currency_disappearance_handling.h>
+#include <consensus/o_stability.h>
+#include <consensus/stabilization_mining.h>
+#include <node/blockstorage.h>
+#include <primitives/block.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -19,6 +23,18 @@
 #include <vector>
 
 // ===== Currency Lifecycle Management =====
+
+/** Transaction volume of the block at the tip, as the mint formula reads it. */
+static CAmount TipVolume(const node::NodeContext& node, const std::string& currency)
+{
+    CBlock block;
+    {
+        LOCK(cs_main);
+        const CBlockIndex* tip = node.chainman->ActiveChain().Tip();
+        if (!tip || !node.chainman->m_blockman.ReadBlock(block, *tip)) return 0;
+    }
+    return OConsensus::g_stabilization_mining.GetTransactionVolumeInCurrency(currency, block);
+}
 
 UniValue getcurrencystatus(const JSONRPCRequest& request)
 {
@@ -410,8 +426,8 @@ UniValue validateoonlycurrency(const JSONRPCRequest& request)
     
     double water_price_deviation = std::abs(water_price - 1.0);
     double exchange_rate_deviation = std::abs(exchange_rate - 1.0);
-    bool water_price_stable = water_price_deviation <= 0.01;
-    bool exchange_rate_stable = exchange_rate_deviation <= 0.01;
+    bool water_price_stable = water_price_deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD;
+    bool exchange_rate_stable = exchange_rate_deviation == 0.0; // 1:1 by rule, no margin
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("currency", currency);
@@ -553,7 +569,7 @@ UniValue triggeremergencystabilization(const JSONRPCRequest& request)
     int height = node.chainman->ActiveChain().Height();
 
     bool emergency_triggered = g_currency_disappearance_handler.TriggerEmergencyStabilization(currency, height);
-    CAmount stabilization_amount = g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency);
+    CAmount stabilization_amount = g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency, TipVolume(node, currency));
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("success", true);
@@ -622,7 +638,7 @@ UniValue getemergencystabilizationamount(const JSONRPCRequest& request)
             "  \"currency\": \"CURRENCY\",\n"
             "  \"stabilization_amount\": 1000.00,\n"
             "  \"emergency_needed\": false,\n"
-            "  \"calculation\": \"Based on water price and exchange rate deviations\"\n"
+            "  \"calculation\": \"Transaction volume of the last block x gap of the water price from 1 O\"\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getemergencystabilizationamount", "\"CURRENCY\"")
@@ -635,14 +651,15 @@ UniValue getemergencystabilizationamount(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Currency code cannot be empty");
     }
 
-    CAmount stabilization_amount = g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency);
+    const node::NodeContext& node = EnsureAnyNodeContext(request.context);
+    CAmount stabilization_amount = g_currency_disappearance_handler.GetEmergencyStabilizationAmount(currency, TipVolume(node, currency));
     bool emergency_needed = g_currency_disappearance_handler.IsEmergencyStabilizationNeeded(currency);
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("currency", currency);
     result.pushKV("stabilization_amount", stabilization_amount);
     result.pushKV("emergency_needed", emergency_needed);
-    result.pushKV("calculation", "Based on water price and exchange rate deviations");
+    result.pushKV("calculation", "Transaction volume of the last block x gap of the water price from 1 O");
 
     return result;
 }

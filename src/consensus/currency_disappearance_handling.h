@@ -134,7 +134,8 @@ public:
     bool IsEmergencyStabilizationNeeded(const std::string& currency) const;
     
     /** Get emergency stabilization amount */
-    CAmount GetEmergencyStabilizationAmount(const std::string& currency) const;
+    /** volume x |measured water price in O - 1|: the same formula as every currency. */
+    CAmount GetEmergencyStabilizationAmount(const std::string& currency, CAmount transaction_volume) const;
     
     // ===== Data Quality Management =====
     

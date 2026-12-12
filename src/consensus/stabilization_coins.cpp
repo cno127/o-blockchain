@@ -80,11 +80,8 @@ bool StabilizationCoinsManager::ValidateStabilizationOutputs(
     CAmount total_value = 0;
     for (const auto& output : stab_tx.vout) {
         // Check value is within bounds
-        if (output.nValue < StabilizationConfig::MIN_STABILIZATION_REWARD ||
-            output.nValue > StabilizationConfig::MAX_STABILIZATION_REWARD) {
-            LogPrintf("O Stabilization Coins: Output value %d out of bounds [%d, %d]\n",
-                     output.nValue, StabilizationConfig::MIN_STABILIZATION_REWARD,
-                     StabilizationConfig::MAX_STABILIZATION_REWARD);
+        if (output.nValue <= 0 || !MoneyRange(output.nValue)) {
+            LogPrintf("O Stabilization Coins: Output value %d is not a positive amount\n", output.nValue);
             return false;
         }
         
@@ -165,8 +162,8 @@ bool StabilizationCoinsManager::ValidateStabilizationLimits(
         return false;
     }
     
-    if (total_coins < StabilizationConfig::MIN_STABILIZATION_REWARD ||
-        total_coins > StabilizationConfig::MAX_STABILIZATION_REWARD * recipient_count) {
+    // Every recipient holds at least one unit; there is no upper limit (the mint pays the formula).
+    if (total_coins < recipient_count || !MoneyRange(total_coins)) {
         LogPrintf("O Stabilization Coins: Invalid total coins %d for %d recipients\n", 
                  total_coins, recipient_count);
         return false;

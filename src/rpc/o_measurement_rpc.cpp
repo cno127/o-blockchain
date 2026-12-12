@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <consensus/o_stability.h>
 #include <rpc/o_measurement_rpc.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
@@ -453,7 +454,7 @@ static RPCHelpMan getdailyaverageexchangerate()
                 result.pushKV("avg_exchange_rate", avg.value());
                 result.pushKV("theoretical_rate", theoretical_rate);
                 result.pushKV("deviation_percent", deviation * 100.0);
-                result.pushKV("is_stable", deviation <= 0.10); // 10% tolerance
+                result.pushKV("is_stable", deviation <= OConsensus::StabilizationConfig::STABILITY_THRESHOLD);
                 
                 if (water_price.has_value()) {
                     result.pushKV("water_price_per_liter", water_price.value());
