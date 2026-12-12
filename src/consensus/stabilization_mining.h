@@ -159,7 +159,7 @@ public:
                                       const CBlock& block,
                                       int height) const;
     
-    /** Calculate total volume difference (expected vs observed) */
+    /** Coins for one currency: volume x |theoretical - measured| / theoretical */
     CAmount CalculateVolumeDifference(const std::string& currency,
                                       const CBlock& block) const;
     
@@ -224,7 +224,7 @@ public:
     /** Get transaction volume in specific currency */
     CAmount GetTransactionVolumeInCurrency(const std::string& currency, const CBlock& block) const;
     
-    /** Calculate exchange rate deviation from water price */
+    /** |theoretical - measured| / theoretical, the stored stability_ratio */
     double CalculateExchangeRateDeviation(const std::string& currency) const;
 
 private:
@@ -245,9 +245,6 @@ private:
     double CalculateStabilityRatio(double expected, double observed) const;
     bool MeetsInstabilityThreshold(const CurrencyStabilityInfo& info, int height) const;
     std::vector<CPubKey> RandomSample(const std::vector<CPubKey>& users, int count, const uint256& seed) const;
-    
-    /** Calculate dynamic stabilization factor based on volatility level */
-    double CalculateDynamicStabilizationFactor(double stability_ratio, const std::string& currency) const;
     
     /** Integration with measurement system */
     double GetAverageWaterPrice(const std::string& currency, int days) const;
