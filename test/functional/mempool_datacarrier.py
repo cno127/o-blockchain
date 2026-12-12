@@ -46,10 +46,12 @@ class DataCarrierTest(BitcoinTestFramework):
     def run_test(self):
         self.wallet = MiniWallet(self.nodes[0])
 
-        # By default, only 80 bytes are used for data (+1 for OP_RETURN, +2 for the pushdata opcodes).
-        default_size_data = randbytes(MAX_OP_RETURN_RELAY - 3)
-        too_long_data = randbytes(MAX_OP_RETURN_RELAY - 2)
-        small_data = randbytes(MAX_OP_RETURN_RELAY - 4)
+        # The limit counts the whole script: +1 for OP_RETURN, +3 for the push of more than 255 bytes
+        # (OP_PUSHDATA2 and a 2-byte length), the rest is data.
+        assert MAX_OP_RETURN_RELAY - 4 > 255
+        default_size_data = randbytes(MAX_OP_RETURN_RELAY - 4)
+        too_long_data = randbytes(MAX_OP_RETURN_RELAY - 3)
+        small_data = randbytes(MAX_OP_RETURN_RELAY - 5)
         one_byte = randbytes(1)
         zero_bytes = randbytes(0)
 

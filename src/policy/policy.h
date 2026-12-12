@@ -73,10 +73,21 @@ static constexpr unsigned int DEFAULT_DESCENDANT_SIZE_LIMIT_KVB{101};
 /** Default for -datacarrier */
 static const bool DEFAULT_ACCEPT_DATACARRIER = true;
 /**
- * Default setting for -datacarriersize. 80 bytes of data, +1 for OP_RETURN,
- * +2 for the pushdata opcodes.
+ * Default setting for -datacarriersize: the largest data-carrying (OP_RETURN)
+ * output script, in bytes, counted over the whole script, that this node
+ * relays and mines by default.
+ *
+ * Upstream's 83 (80 bytes of data) is below every signed O message: a 33-byte
+ * key and a DER signature of about 71 bytes exceed it before any content. 700
+ * fits each of the five O message types, including a water price measurement
+ * whose URL proof has the 500 characters that the node's own check accepts
+ * (see src/test/o_relay_size_tests.cpp for the measured sizes).
+ *
+ * This is a relay and mining policy of each node, not a consensus rule: a
+ * block is valid whatever the size of its OP_RETURN outputs, and an operator
+ * overrides the value with -datacarriersize.
  */
-static const unsigned int MAX_OP_RETURN_RELAY = 83;
+static const unsigned int MAX_OP_RETURN_RELAY = 700;
 /**
  * An extra transaction can be added to a package, as long as it only has one
  * ancestor and is no larger than this. Not really any reason to make this
