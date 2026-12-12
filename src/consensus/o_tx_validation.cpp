@@ -162,7 +162,7 @@ bool ProcessUserVerification(
         }
         
         // Link addresses (user_key <-> o_pubkey)
-        std::string o_address = HexStr(data.o_pubkey);
+        std::string o_address = HexStr(data.o_pubkey.GetPubKey());
         if (!g_brightid_db->LinkAddresses(user_key, o_address)) {
             LogPrintf("O Validation: Failed to link addresses\n");
             return false;
@@ -191,13 +191,13 @@ bool ProcessWaterPriceMeasurement(
     }
     
     // Validate measurer is verified
-    if (!IsMeasurerVerified(data.measurer)) {
+    if (!IsMeasurerVerified(data.measurer.GetPubKey())) {
         LogPrintf("O Validation: Measurer not verified for water price measurement\n");
         return false;
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer)) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey())) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -214,7 +214,7 @@ bool ProcessWaterPriceMeasurement(
     if (OMeasurement::g_measurement_db) {
         OMeasurement::WaterPriceMeasurement measurement;
         measurement.measurement_id = data.GetHash();
-        measurement.submitter = data.measurer;
+        measurement.submitter = data.measurer.GetPubKey();
         measurement.currency_code = data.currency_code;
         measurement.price = data.price;  // Already in smallest unit
         measurement.volume = 1.0;  // Normalized to 1 liter
@@ -261,13 +261,13 @@ bool ProcessExchangeRateMeasurement(
     }
     
     // Validate measurer is verified
-    if (!IsMeasurerVerified(data.measurer)) {
+    if (!IsMeasurerVerified(data.measurer.GetPubKey())) {
         LogPrintf("O Validation: Measurer not verified for exchange rate measurement\n");
         return false;
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer)) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey())) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -279,7 +279,7 @@ bool ProcessExchangeRateMeasurement(
     if (OMeasurement::g_measurement_db) {
         OMeasurement::ExchangeRateMeasurement measurement;
         measurement.measurement_id = data.GetHash();
-        measurement.submitter = data.measurer;
+        measurement.submitter = data.measurer.GetPubKey();
         measurement.from_currency = data.from_currency;
         measurement.to_currency = data.to_currency;
         measurement.exchange_rate = data.GetRateAsDouble();
@@ -329,6 +329,13 @@ bool ValidateProviderSignature(const OTransactions::CUserVerificationData& data)
         return false;
     }
     
+    // From block 0 a provider key is the hybrid algorithm only (secp256k1 + ML-DSA-44, both must verify)
+    if (!provider_pubkey->IsProviderKey()) {
+        LogPrintf("O Validation: Provider %s has no hybrid (secp256k1 + ML-DSA-44) key\n",
+                 data.identity_provider.c_str());
+        return false;
+    }
+    
     // Verify provider signature using the hash of verification data
     uint256 hash = data.GetHash();
     bool valid = provider_pubkey->Verify(hash, data.provider_sig);
@@ -342,7 +349,7 @@ bool ValidateProviderSignature(const OTransactions::CUserVerificationData& data)
 }
 
 bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
-    if (data.user_sig.empty() || !data.o_pubkey.IsValid()) {
+    if (data.user_sig.empty() || !data.o_pubkey.IsUserKey()) {
         LogPrintf("O Validation: Invalid user signature data - empty sig or invalid pubkey\n");
         return false;
     }
@@ -351,12 +358,13 @@ bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
     // This proves the user owns the o_pubkey they're linking to their identity
     uint256 hash = data.GetHash();
     
-    // Use CPubKey::Verify to cryptographically verify the ECDSA signature
+    // OKey::Verify checks the signature under the algorithm the key is labelled with
+    // (a user key is secp256k1 ECDSA only, checked above)
     bool valid = data.o_pubkey.Verify(hash, data.user_sig);
     
     if (!valid) {
         LogPrintf("O Validation: User signature verification failed for pubkey %s\n",
-                 HexStr(data.o_pubkey).substr(0, 16).c_str());
+                 HexStr(data.o_pubkey.GetPubKey()).substr(0, 16).c_str());
     }
     
     return valid;
@@ -457,7 +465,7 @@ bool ProcessMeasurementValidation(
     }
     
     // Check validator is verified
-    if (!IsMeasurerVerified(data.validator)) {
+    if (!IsMeasurerVerified(data.validator.GetPubKey())) {
         LogPrintf("O Validation: Validator not verified in BrightID database\n");
         return false;
     }
@@ -487,14 +495,14 @@ bool ProcessMeasurementValidation(
         
         // Check if validator already validated this measurement
         for (const auto& validator : measurement->validators) {
-            if (validator == data.validator) {
+            if (validator == data.validator.GetPubKey()) {
                 LogPrintf("O Validation: Validator already validated this measurement\n");
                 return true;  // Not an error, just redundant
             }
         }
         
         // Add validator to the list
-        measurement->validators.push_back(data.validator);
+        measurement->validators.push_back(data.validator.GetPubKey());
         
         // Update validation status if we have enough validators
         if (measurement->validators.size() >= 3) {  // MIN_VALIDATORS_REQUIRED
@@ -507,7 +515,7 @@ bool ProcessMeasurementValidation(
         
         LogPrintf("O Validation: Water price validation stored: %s by %s (total validators: %d)\n",
                  data.measurement_id.GetHex().c_str(),
-                 HexStr(data.validator).c_str(),
+                 HexStr(data.validator.GetPubKey()).c_str(),
                  static_cast<int>(measurement->validators.size()));
     }
     else if (data.measurement_type == OTransactions::OTxType::EXCHANGE_RATE) {
@@ -521,14 +529,14 @@ bool ProcessMeasurementValidation(
         
         // Check if validator already validated this measurement
         for (const auto& validator : measurement->validators) {
-            if (validator == data.validator) {
+            if (validator == data.validator.GetPubKey()) {
                 LogPrintf("O Validation: Validator already validated this measurement\n");
                 return true;  // Not an error, just redundant
             }
         }
         
         // Add validator to the list
-        measurement->validators.push_back(data.validator);
+        measurement->validators.push_back(data.validator.GetPubKey());
         
         // Update validation status if we have enough validators
         if (measurement->validators.size() >= 3) {  // MIN_VALIDATORS_REQUIRED
@@ -540,7 +548,7 @@ bool ProcessMeasurementValidation(
         
         LogPrintf("O Validation: Exchange rate validation stored: %s by %s (total validators: %d)\n",
                  data.measurement_id.GetHex().c_str(),
-                 HexStr(data.validator).c_str(),
+                 HexStr(data.validator.GetPubKey()).c_str(),
                  static_cast<int>(measurement->validators.size()));
     }
     else {
@@ -564,7 +572,7 @@ bool ProcessMeasurementInvite(
     }
     
     // Check if invited user is verified
-    if (!IsMeasurerVerified(data.invited_user)) {
+    if (!IsMeasurerVerified(data.invited_user.GetPubKey())) {
         LogPrintf("O Validation: Invited user not verified in BrightID database\n");
         return false;
     }
@@ -592,7 +600,7 @@ bool ProcessMeasurementInvite(
     // Convert to OMeasurement::MeasurementInvite structure
     OMeasurement::MeasurementInvite invite;
     invite.invite_id = data.invite_id;
-    invite.invited_user = data.invited_user;
+    invite.invited_user = data.invited_user.GetPubKey();
     
     // Convert measurement type
     if (data.measurement_type == 0x02) {
@@ -620,7 +628,7 @@ bool ProcessMeasurementInvite(
     
     LogPrintf("O Validation: Measurement invitation stored: %s for user %s (%s) at height %d\n",
              data.invite_id.GetHex().c_str(),
-             HexStr(data.invited_user).c_str(),
+             HexStr(data.invited_user.GetPubKey()).c_str(),
              data.currency_code.c_str(),
              height);
     

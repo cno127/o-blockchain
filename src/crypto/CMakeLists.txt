@@ -10,6 +10,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   hkdf_sha256_32.cpp
   hmac_sha256.cpp
   hmac_sha512.cpp
+  mldsa44.cpp
   muhash.cpp
   poly1305.cpp
   ripemd160.cpp
@@ -22,9 +23,12 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   ../support/cleanse.cpp
 )
 
+add_subdirectory(mldsa44)
+
 target_link_libraries(bitcoin_crypto
   PRIVATE
     core_interface
+    o_mldsa44
 )
 
 if(HAVE_SSE41)

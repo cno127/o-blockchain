@@ -5,6 +5,8 @@
 #ifndef BITCOIN_CONSENSUS_IDENTITY_PROVIDER_REGISTRY_H
 #define BITCOIN_CONSENSUS_IDENTITY_PROVIDER_REGISTRY_H
 
+#include <consensus/params.h>
+#include <primitives/o_key.h>
 #include <pubkey.h>
 #include <serialize.h>
 #include <sync.h>
@@ -26,7 +28,7 @@ namespace OConsensus {
 /** Identity Provider Metadata */
 struct IdentityProvider {
     std::string provider_id;        // Provider identifier (e.g., "brightid", "kyc_usa", "worldcoin")
-    CPubKey public_key;             // Provider's public key for signature verification
+    OKey public_key;                // Provider's public key for signature verification (algorithm byte + key)
     std::string name;               // Human-readable name
     std::string description;         // Provider description
     bool is_active;                  // Whether provider is currently active
@@ -41,13 +43,18 @@ struct IdentityProvider {
         : provider_id(id), public_key(key), name(provider_name), description(),
           is_active(true), registered_height(0), last_updated_height(0) {}
     
+    IdentityProvider(const std::string& id, const OKey& key, const std::string& provider_name)
+        : provider_id(id), public_key(key), name(provider_name), description(),
+          is_active(true), registered_height(0), last_updated_height(0) {}
+    
     SERIALIZE_METHODS(IdentityProvider, obj) {
         READWRITE(obj.provider_id, obj.public_key, obj.name, obj.description,
                   obj.is_active, obj.registered_height, obj.last_updated_height);
     }
     
     bool IsValid() const {
-        return !provider_id.empty() && public_key.IsValid();
+        // From block 0 a provider key is the hybrid algorithm only (secp256k1 + ML-DSA-44)
+        return !provider_id.empty() && public_key.IsProviderKey();
     }
 };
 
@@ -78,7 +85,7 @@ public:
     std::optional<IdentityProvider> GetProvider(const std::string& provider_id) const;
     
     /** Get provider's public key */
-    std::optional<CPubKey> GetProviderPublicKey(const std::string& provider_id) const;
+    std::optional<OKey> GetProviderPublicKey(const std::string& provider_id) const;
     
     /** Check if provider is registered and active */
     bool IsProviderRegistered(const std::string& provider_id) const;
@@ -97,6 +104,13 @@ public:
     
     /** Get all active providers */
     std::vector<IdentityProvider> GetActiveProviders() const;
+    
+    /**
+     * Register and whitelist the launch providers of the chain parameters (active, height 0).
+     * Each key must be a well-formed hybrid key and each id must be new, or one of the
+     * built-in entries that has no key yet. All or nothing: false = nothing was changed.
+     */
+    bool LoadLaunchProviders(const std::vector<Consensus::OLaunchIdentityProvider>& launch_providers);
     
     /** Initialize with default providers */
     void InitializeDefaultProviders();

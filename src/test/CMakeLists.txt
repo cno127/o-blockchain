@@ -134,6 +134,7 @@ add_executable(test_bitcoin
   versionbits_tests.cpp
   simple_o_tests.cpp
   user_consensus_tests.cpp
+  o_key_tests.cpp
   o_pow_pob_tests.cpp
   o_reward_tests.cpp
   o_relay_size_tests.cpp
