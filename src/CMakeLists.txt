@@ -118,6 +118,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   consensus/currency_lifecycle.cpp
   consensus/currency_disappearance_handling.cpp
   consensus/stabilization_coins.cpp
+  consensus/o_coinbase_mint.cpp
   consensus/stabilization_consensus.cpp
   consensus/measurement_rewards.cpp
   consensus/exchange_rate_initialization.cpp

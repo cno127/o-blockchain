@@ -5,6 +5,7 @@
 #ifndef BITCOIN_CONSENSUS_STABILIZATION_CONSENSUS_H
 #define BITCOIN_CONSENSUS_STABILIZATION_CONSENSUS_H
 
+#include <consensus/o_coinbase_mint.h>
 #include <consensus/validation.h>
 #include <consensus/stabilization_mining.h>
 #include <primitives/block.h>
@@ -99,6 +100,15 @@ private:
     bool VerifyStabilizationParams(const StabilizationParams& actual,
                                   const StabilizationParams& expected) const;
 };
+
+/** Issue #16: check the mint a block carries in its reward transaction.
+ *
+ *  With `recompute`, the mint must be, output for output, the one computed
+ *  from the node's state (which must be the state after the previous block).
+ *  Without it only the form is checked: see OBlockStateApplied.
+ *  `mint` receives what the block carries; `mint.miner_value` is what the
+ *  miner's limit (fees + subsidy) applies to. Changes nothing. */
+bool CheckBlockMint(const CBlock& block, int height, bool recompute, CoinbaseMint& mint, BlockValidationState& state);
 
 /** Global stabilization consensus validator instance */
 extern StabilizationConsensusValidator g_stabilization_consensus_validator;

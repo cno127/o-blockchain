@@ -16,50 +16,6 @@ StabilizationCoinsManager::StabilizationCoinsManager() {
     LogPrintf("O Stabilization Coins: Initializing stabilization coin database manager\n");
 }
 
-void StabilizationCoinsManager::UpdateCoinsWithStabilization(
-    const std::vector<CTransaction>& stab_txs, 
-    CCoinsViewCache& view, 
-    int height) {
-    
-    for (const auto& stab_tx : stab_txs) {
-        if (!IsStabilizationTransaction(stab_tx)) {
-            continue;
-        }
-        
-        // Validate stabilization transaction
-        if (!ValidateStabilizationOutputs(stab_tx, view)) {
-            LogPrintf("O Stabilization Coins: Invalid stabilization transaction %s\n", 
-                     stab_tx.GetHash().GetHex());
-            continue;
-        }
-        
-        // Create coin outputs for stabilization transaction
-        for (size_t i = 0; i < stab_tx.vout.size(); ++i) {
-            const CTxOut& output = stab_tx.vout[i];
-            COutPoint outpoint(stab_tx.GetHash(), i);
-            
-            // Create coin entry
-            Coin coin(output, height, true); // true = coinbase-like (no inputs)
-            
-            // Add to view
-            view.AddCoin(outpoint, std::move(coin), true);
-        }
-        
-        // Update statistics
-        m_stats.total_transactions++;
-        m_stats.total_recipients += static_cast<int>(stab_tx.vout.size());
-        
-        CAmount total_value = 0;
-        for (const auto& output : stab_tx.vout) {
-            total_value += output.nValue;
-        }
-        m_stats.total_coins_created += total_value;
-        
-        LogPrintf("O Stabilization Coins: Added stabilization transaction %s with %d outputs, total value %d\n",
-                 stab_tx.GetHash().GetHex(), static_cast<int>(stab_tx.vout.size()), total_value);
-    }
-}
-
 bool StabilizationCoinsManager::ValidateStabilizationOutputs(
     const CTransaction& stab_tx, 
     const CCoinsViewCache& view) const {
@@ -98,12 +54,6 @@ bool StabilizationCoinsManager::ValidateStabilizationOutputs(
 
 StabilizationCoinsManager::StabilizationCoinStats StabilizationCoinsManager::GetStabilizationStats() const {
     return m_stats;
-}
-
-bool StabilizationCoinsManager::IsStabilizationTransaction(const CTransaction& tx) const {
-    // Check if this transaction is recorded as a stabilization transaction
-    auto it = m_stabilization_txs.find(tx.GetHash());
-    return it != m_stabilization_txs.end();
 }
 
 std::optional<StabilizationCoinsManager::StabilizationTxInfo> 

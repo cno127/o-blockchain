@@ -157,6 +157,16 @@ void OJournalBegin(const uint256& block_hash)
     if (!g_brightid_db) return;
     const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
     if (stored.has_value() && !FromBytes(*stored, g_journal_entries)) g_journal_entries.clear();
+    // Every applied block has a journal, even an empty one: see OBlockStateApplied.
+    if (!stored.has_value() && !g_brightid_db->WriteBlockJournal(block_hash, ToBytes(g_journal_entries))) {
+        LogPrintf("O Block Undo: failed to store the journal of block %s\n", block_hash.GetHex());
+    }
+}
+
+bool OBlockStateApplied(const uint256& block_hash)
+{
+    LOCK(g_journal_mutex);
+    return g_brightid_db && g_brightid_db->ReadBlockJournal(block_hash).has_value();
 }
 
 void OJournalEnd()

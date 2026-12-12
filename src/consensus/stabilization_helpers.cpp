@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/stabilization_mining.h>
+#include <consensus/o_coinbase_mint.h>
 #include <consensus/currency_lifecycle.h>
 #include <consensus/currency_disappearance_handling.h>
 #include <consensus/o_block_undo.h>
@@ -245,6 +246,15 @@ CAmount StabilizationMining::GetTransactionVolumeInCurrency(const std::string& c
     for (const auto& tx : block.vtx) {
         // TODO: Parse transaction outputs and sum values in the specified currency
         // For now, use a placeholder calculation
+        if (tx->IsCoinBase()) {
+            // Issue #16: the mint the block carries is not a transaction of its
+            // users. Leaving it out also makes the amount the same before the
+            // miner adds the mint and after, which a second node needs to
+            // recompute it. (The miner's own reward still counts: issue #8.)
+            const CoinbaseMint mint{ReadCoinbaseMint(tx->vout)};
+            total_volume += mint.well_formed ? mint.miner_value : tx->GetValueOut();
+            continue;
+        }
         total_volume += tx->GetValueOut();  // This is Bitcoin's total, need currency-specific calculation
     }
     
@@ -270,7 +280,22 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
     
     if (total_coins == 0) return stab_txs;
     
+    // Issue #16: the mint travels in the block, so its payments must fit in it.
+    // The number of payments of one block is limited (MINT_OUTPUTS_PER_BLOCK)
+    // and shared equally between the currencies that cause a mint in this
+    // block. The amounts are not limited: the formula is paid in full.
+    int minting_currencies = 0;
     for (const auto& currency : GetUnstableCurrencies()) {
+        auto info = GetStabilityStatus(currency);
+        if (!info.has_value() || !MeetsInstabilityThreshold(info.value(), height)) continue;
+        if (CalculateCoinsForCurrency(currency, block, height) == 0) continue;
+        ++minting_currencies;
+    }
+    minting_currencies = std::min(minting_currencies, MINT_GROUPS_PER_BLOCK);
+    const int recipients_per_currency = minting_currencies > 0 ? std::max(1, MINT_OUTPUTS_PER_BLOCK / minting_currencies) : 0;
+    
+    for (const auto& currency : GetUnstableCurrencies()) {
+        if (static_cast<int>(stab_txs.size()) >= MINT_GROUPS_PER_BLOCK) break;
         auto info = GetStabilityStatus(currency);
         if (!info.has_value() || !MeetsInstabilityThreshold(info.value(), height)) continue;
         
@@ -279,7 +304,7 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         
         // Calculate number of recipients based on economic need
         // More recipients for larger stabilization amounts
-        int recipient_count = CalculateOptimalRecipientCount(currency_coins);
+        int recipient_count = std::min(CalculateOptimalRecipientCount(currency_coins), recipients_per_currency);
         // Deterministic, consensus-derived seed: every node must draw the SAME
         // recipients or the regenerated stabilization txs won't match.
         HashWriter seed_hasher{};
@@ -333,6 +358,24 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
     return stab_txs;
 }
 
+std::vector<CTxOut> StabilizationMining::ExpectedMintOutputs(const CBlock& block, int height) {
+    std::vector<StabilizationTransaction> records;
+    const std::vector<CTransaction> payments = CreateStabilizationTransactions(block, height, &records);
+    std::vector<std::pair<std::string, std::vector<CTxOut>>> by_currency;
+    for (size_t i = 0; i < payments.size() && i < records.size(); ++i) {
+        by_currency.emplace_back(records[i].unstable_currency, payments[i].vout);
+    }
+    return BuildMintOutputs(by_currency);
+}
+
+//! The history holds one record per currency and per block; a block's records
+//! all name the same transaction (its reward transaction).
+static uint256 HistoryKey(const StabilizationTransaction& record) {
+    HashWriter hasher{};
+    hasher << record.tx_id << record.unstable_currency;
+    return hasher.GetSHA256();
+}
+
 void StabilizationMining::RecordBlockStabilization(const uint256& block_hash, const CBlock& block, int height, int64_t block_time) {
     if (m_block_stabilization.count(block_hash)) return; // once per block
     if (!ShouldTriggerStabilization(block, height)) return;
@@ -341,6 +384,8 @@ void StabilizationMining::RecordBlockStabilization(const uint256& block_hash, co
     if (records.empty()) return;
     for (auto& record : records) {
         record.timestamp = block_time;
+        // The transaction that carries the payment: the block's reward transaction.
+        if (!block.vtx.empty() && block.vtx[0]) record.tx_id = block.vtx[0]->GetHash();
         RecordStabilizationTransaction(record);
     }
     m_block_stabilization.emplace(block_hash, std::move(records));
@@ -353,7 +398,7 @@ void StabilizationMining::ForgetBlockStabilization(const uint256& block_hash) {
         m_stats.total_coins_created -= record.coins_created;
         m_stats.total_transactions--;
         m_stats.total_recipients -= record.recipients.size();
-        const auto tx_it = m_stabilization_txs.find(record.tx_id);
+        const auto tx_it = m_stabilization_txs.find(HistoryKey(record));
         if (tx_it != m_stabilization_txs.end() && tx_it->second.block_height == record.block_height) {
             m_stabilization_txs.erase(tx_it);
         }
@@ -362,7 +407,7 @@ void StabilizationMining::ForgetBlockStabilization(const uint256& block_hash) {
 }
 
 void StabilizationMining::RecordStabilizationTransaction(const StabilizationTransaction& tx) {
-    m_stabilization_txs[tx.tx_id] = tx;
+    m_stabilization_txs[HistoryKey(tx)] = tx;
     m_stats.total_coins_created += tx.coins_created;
     m_stats.total_transactions++;
     m_stats.total_recipients += tx.recipients.size();

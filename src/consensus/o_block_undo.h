@@ -33,9 +33,18 @@ namespace OConsensus {
  *  earlier state back. */
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex);
 
+/** Has this node already applied this block (it has a journal)? A journal is
+ *  written for every block that joins the chain, even when the block writes no
+ *  record, and removed when the block leaves it. A block is applied only after
+ *  it passed every check, so a block that has a journal was fully checked by
+ *  this node. The state it was checked against is gone by then (the block's
+ *  own records are in it), so what depends on that state, the mint of issue
+ *  #16, cannot be computed a second time and is not: this is the case of a
+ *  block read again at startup, or connected again after an unclean stop. */
+bool OBlockStateApplied(const uint256& block_hash);
+
 /** Put back the records the block wrote, from its journal. A block without a
- *  journal (no O record written, or connected before journals existed) is left
- *  alone. Returns false if a record could not be put back. */
+ *  journal (connected before journals existed) is left alone. Returns false if a record could not be put back. */
 bool UndoOBlockState(const uint256& block_hash);
 
 /** Open / close the journal of a block. Between the two, the OJournal*
