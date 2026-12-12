@@ -11,6 +11,57 @@ namespace OConsensus {
 
 IdentityProviderRegistry g_identity_provider_registry;
 
+bool ParseTestIdentityProviders(const std::vector<std::string>& values, bool test_chain,
+                                std::vector<Consensus::OLaunchIdentityProvider>& out, std::string& error)
+{
+    if (values.empty()) return true;
+    if (!test_chain) {
+        error = "-otestidentityprovider is for test networks only; on the main network the identity providers are those of the chain parameters";
+        return false;
+    }
+    std::vector<Consensus::OLaunchIdentityProvider> parsed;
+    for (const std::string& value : values) {
+        const size_t colon{value.find(':')};
+        if (colon == std::string::npos) {
+            error = "-otestidentityprovider: expected <id>:<key in hexadecimal>";
+            return false;
+        }
+        const std::string id{value.substr(0, colon)};
+        const std::string hex{value.substr(colon + 1)};
+        if (id.empty() || id.size() > 50) {
+            error = "-otestidentityprovider: the id must have 1 to 50 characters";
+            return false;
+        }
+        for (const char c : id) {
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+                error = "-otestidentityprovider: the id '" + id + "' may hold only a-z, 0-9, '_' and '-'";
+                return false;
+            }
+        }
+        if (!IsHex(hex)) {
+            error = "-otestidentityprovider: the key of '" + id + "' is not hexadecimal";
+            return false;
+        }
+        Consensus::OLaunchIdentityProvider provider;
+        provider.id = id;
+        provider.name = "Test network provider " + id;
+        provider.key = ParseHex(hex);
+        if (!OKey(O_KEY_ALG_SECP256K1_MLDSA44, provider.key).IsProviderKey()) {
+            error = "-otestidentityprovider: the key of '" + id + "' is not a hybrid key (33-byte compressed secp256k1 key followed by the 1,312-byte ML-DSA-44 key)";
+            return false;
+        }
+        for (const auto& other : parsed) {
+            if (other.id == id) {
+                error = "-otestidentityprovider: the id '" + id + "' is given twice";
+                return false;
+            }
+        }
+        parsed.push_back(std::move(provider));
+    }
+    out.insert(out.end(), parsed.begin(), parsed.end());
+    return true;
+}
+
 IdentityProviderRegistry::IdentityProviderRegistry() {
     InitializeDefaultProviders();
 }
@@ -52,6 +103,15 @@ bool IdentityProviderRegistry::UpdateProvider(const std::string& provider_id,
     LogPrintf("O Identity Provider: Updated provider %s\n", provider_id.c_str());
     
     return true;
+}
+
+void IdentityProviderRegistry::ClearForTest() {
+    {
+        LOCK(m_mutex);
+        m_providers.clear();
+        m_whitelist.clear();
+    }
+    InitializeDefaultProviders();
 }
 
 bool IdentityProviderRegistry::RemoveProvider(const std::string& provider_id) {

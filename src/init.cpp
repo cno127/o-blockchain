@@ -606,6 +606,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     hidden_args.emplace_back("-zmqpubsequencehwm=<n>");
 #endif
 
+    argsman.AddArg("-otestidentityprovider=<id>:<hexkey>", "O, test networks only (refused on the main network): accept the user verifications signed by this identity provider. <hexkey> is its hybrid public key (33-byte secp256k1 key then 1,312-byte ML-DSA-44 key). May be given several times. Every node of one test network must be given the same list.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-checkblocks=<n>", strprintf("How many blocks to check at startup (default: %u, 0 = all)", DEFAULT_CHECKBLOCKS), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-checklevel=<n>", strprintf("How thorough the block verification of -checkblocks is: %s (0-4, default: %u)", Join(CHECKLEVEL_DOC, ", "), DEFAULT_CHECKLEVEL), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-checkblockindex", strprintf("Do a consistency check for the block tree, chainstate, and other validation data structures every <n> operations. Use 0 to disable. (default: %u, regtest: %u)", defaultChainParams->DefaultConsistencyChecks(), regtestChainParams->DefaultConsistencyChecks()), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
@@ -1324,8 +1325,16 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     // O: the identity providers accepted from block 0 are the list of the chain parameters.
     // Loaded before any block is checked.
-    if (!OConsensus::g_identity_provider_registry.LoadLaunchProviders(chainparams.GetConsensus().o_launch_identity_providers)) {
-        return InitError(Untranslated("The launch identity providers of the chain parameters are not valid."));
+    // On a test network (issue #55), also those given at start-up; refused on the main network.
+    std::vector<Consensus::OLaunchIdentityProvider> o_identity_providers{chainparams.GetConsensus().o_launch_identity_providers};
+    {
+        std::string o_provider_error;
+        if (!OConsensus::ParseTestIdentityProviders(args.GetArgs("-otestidentityprovider"), chainparams.IsTestChain(), o_identity_providers, o_provider_error)) {
+            return InitError(Untranslated(o_provider_error));
+        }
+    }
+    if (!OConsensus::g_identity_provider_registry.LoadLaunchProviders(o_identity_providers)) {
+        return InitError(Untranslated("The identity providers (chain parameters, and -otestidentityprovider on a test network) are not valid: an id is listed twice or a key is not well formed."));
     }
 
     auto opt_max_upload = ParseByteUnits(args.GetArg("-maxuploadtarget", DEFAULT_MAX_UPLOAD_TARGET), ByteUnit::M);

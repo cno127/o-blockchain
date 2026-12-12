@@ -96,6 +96,7 @@ BASE_SCRIPTS = [
     'feature_o_databases.py',
     'rpc_o_state_commands_removed.py',
     'feature_o_signing_commands.py',
+    'feature_o_test_identity_provider.py',
     'feature_o_layer2_api.py',
     'feature_o_layer2_network.py',
     'feature_o_flow_measurement.py',
