@@ -13,12 +13,15 @@
 #include <primitives/o_sign.h>
 #include <primitives/o_transactions.h>
 #include <pubkey.h>
+#include <test/o_mldsa44_vectors.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -164,25 +167,43 @@ BOOST_AUTO_TEST_CASE(user_verification_with_a_compact_signature_is_refused_by_th
 }
 
 // USER_VERIFY, provider signature: no command of this repository signs as a provider
-// (the provider is outside the node). The registry's check reads the same DER form.
+// (the provider is outside the node). A provider key is hybrid (secp256k1 + ML-DSA-44,
+// both must verify): the registry reads the secp256k1 part in the same DER form.
+// The ML-DSA-44 part is a fixed signature of the vectors file, made over the fixed hash
+// below, so only the form of the secp256k1 part varies in this case.
 BOOST_AUTO_TEST_CASE(provider_signature_in_der_passes_the_registry_check)
 {
     const CKey provider_key = MakeKey(0x66);
     const CKey user_key = MakeKey(0x55);
+    const CPubKey provider_pubkey = provider_key.GetPubKey();
+    std::vector<unsigned char> key_bytes(provider_pubkey.begin(), provider_pubkey.end());
+    const std::vector<unsigned char> mldsa_key = ParseHex(O_HYBRID_MLDSA_PK_1);
+    key_bytes.insert(key_bytes.end(), mldsa_key.begin(), mldsa_key.end());
+    const OKey hybrid(O_KEY_ALG_SECP256K1_MLDSA44, key_bytes);
     OConsensus::IdentityProviderRegistry registry;
-    BOOST_REQUIRE(registry.RegisterProvider(OConsensus::IdentityProvider("sigformat_test_provider", provider_key.GetPubKey(), "Signature format test")));
+    BOOST_REQUIRE(registry.RegisterProvider(OConsensus::IdentityProvider("sigformat_test_provider", hybrid, "Signature format test")));
+    // A provider record with a secp256k1 key alone is refused.
+    BOOST_CHECK(!registry.RegisterProvider(OConsensus::IdentityProvider("sigformat_ecdsa_only", provider_pubkey, "Signature format test")));
 
-    CUserVerificationData msg = MakeUserVerification(user_key.GetPubKey());
-    msg.identity_provider = "sigformat_test_provider";
-    const uint256 hash = msg.GetHash();
+    const std::vector<unsigned char> hash_bytes = ParseHex(O_HYBRID_MSG_HASH);
+    const uint256 hash{std::span<const unsigned char>(hash_bytes)};
+    const std::vector<unsigned char> mldsa_sig = ParseHex(O_HYBRID_SIG_MSG_OK);
+    const auto with_mldsa = [&mldsa_sig](std::vector<unsigned char> ecdsa_part) {
+        ecdsa_part.insert(ecdsa_part.end(), mldsa_sig.begin(), mldsa_sig.end());
+        return ecdsa_part;
+    };
 
-    BOOST_REQUIRE(SignOMessageHash(provider_key, hash, msg.provider_sig));
-    BOOST_CHECK(registry.VerifyProviderSignature(msg.identity_provider, hash, msg.provider_sig));
+    std::vector<unsigned char> der;
+    BOOST_REQUIRE(SignOMessageHash(provider_key, hash, der));
+    BOOST_CHECK(registry.VerifyProviderSignature("sigformat_test_provider", hash, with_mldsa(der)));
 
-    BOOST_CHECK(!registry.VerifyProviderSignature(msg.identity_provider, hash, CompactSignature(provider_key, hash)));
+    // The compact form of the same key over the same hash is refused, and so are a DER
+    // signature by another key and a DER signature without the ML-DSA-44 part.
+    BOOST_CHECK(!registry.VerifyProviderSignature("sigformat_test_provider", hash, with_mldsa(CompactSignature(provider_key, hash))));
     std::vector<unsigned char> by_the_user;
     BOOST_REQUIRE(SignOMessageHash(user_key, hash, by_the_user));
-    BOOST_CHECK(!registry.VerifyProviderSignature(msg.identity_provider, hash, by_the_user));
+    BOOST_CHECK(!registry.VerifyProviderSignature("sigformat_test_provider", hash, with_mldsa(by_the_user)));
+    BOOST_CHECK(!registry.VerifyProviderSignature("sigformat_test_provider", hash, der));
 }
 
 // Measurements and validations: the node does not check these signatures yet (#19).
