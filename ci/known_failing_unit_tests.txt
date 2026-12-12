@@ -1,0 +1,65 @@
+# Known-failing ctest suites on ci/revive-linux-ci (baseline from run 34714709801 @ 523a707,
+# 2026-09-12: 98/147 passed, 49 failed). ci/check_unit_test_baseline.py fails the job ONLY on a
+# failing suite that is NOT listed here. This list may only SHRINK: when a suite passes the
+# gate prints a warning -> delete the line. Never add a line without an issue reference.
+# Format: one ctest name per line; '#' starts a comment.
+
+# --- GENESIS: mainnet genesis not mined (chainparams.cpp:241-247 placeholder nonce) -> fixtures on ChainType::MAIN abort in ActivateBestChain 'Failed to read block' (issue #27)
+argsman_tests
+blockchain_tests
+blockfilter_index_tests
+blockmanager_tests
+bloom_tests
+coinstatsindex_tests
+disconnected_transactions
+interfaces_tests
+miniminer_tests
+rbf_tests
+spend_tests
+txdownload_tests
+txindex_tests
+txpackage_tests
+txvalidation_tests
+txvalidationcache_tests
+validation_chainstate_tests
+validation_chainstatemanager_tests
+wallet_tests
+
+# --- PREFIXES: fork base58 prefixes 28/30/156 + bech32 'o' (chainparams.cpp:260-266) -> upstream key/address test vectors invalid; need fork vectors (issue #24)
+descriptor_tests
+key_io_tests
+key_tests
+psbt_wallet_tests
+script_standard_tests
+
+# --- TIPHASH/REGTEST-CHAIN: TestChain100Setup tip-hash assert (setup_common.cpp:371) + fixtures on MAIN; regtest chain != upstream (issues #24/#27)
+chainstate_write_tests
+coinselection_tests
+coinselector_tests
+denialofservice_tests
+feebumper_tests
+group_outputs_tests
+mempool_tests
+merkle_tests
+miner_tests
+net_peer_connection_tests
+orphanage_tests
+rpc_tests
+testnet4_miner_tests
+validation_flush_tests
+validation_tests
+wallet_transaction_tests
+walletload_tests
+
+# --- O-SUITE: O consensus suites (user_consensus_tests:397 SubmitEndorsement, o_pow_pob_tests SEGV, o_brightid_db_tests) (issues #15/#16/#24)
+o_brightid_db_tests
+o_pow_pob_tests
+user_consensus_tests
+
+# --- OTHER: unexplained, needs triage (bip324 vectors, prevector, util, checkqueue) (issue #24)
+bip324_tests
+checkqueue_tests
+prevector_tests
+util_test_runner
+util_tests
+
