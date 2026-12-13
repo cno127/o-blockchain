@@ -10,6 +10,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -438,10 +439,12 @@ BOOST_AUTO_TEST_CASE(deadline_and_expiry)
     BOOST_REQUIRE(Expire(c, b, 5000) == Result::OK);
     BOOST_CHECK(c.state == State::EXPIRED);
     BOOST_CHECK(!c.claim_open);
-    // The whole reservation returns; nothing is counted as restored; the
-    // first stage stays paid.
+    // The reservation leaves; nothing is counted as restored; the first
+    // stage stays paid, and the 300 trees it paid for (30% of 1,000) do not
+    // return to the budget (rule P12).
     BOOST_CHECK_EQUAL(b.reserved, 0);
     BOOST_CHECK_EQUAL(b.restored, 0);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 300);
     BOOST_CHECK_EQUAL(c.paid, 540'000);
     BOOST_CHECK(Expire(c, b, 6000) == Result::NOT_OPEN);
     BOOST_CHECK(SubmitClaim(c, 900, 6000) == Result::NOT_OPEN);
@@ -596,15 +599,25 @@ BOOST_AUTO_TEST_CASE(many_contracts_keep_the_books_balanced)
             }
         }
         // The books.
-        Quantity reserved{0}, restored{0};
-        Units paid{0};
+        Quantity reserved{0}, restored{0}, paid_not_restored{0};
+        Units paid{0}, paid_reference{0};
         for (const Contract& c : contracts) {
+            const Quantity paid_for{(c.paid_units + 9999) / 10000};
+            BOOST_REQUIRE(paid_for <= c.quantity);
             if (c.state == State::OPEN) reserved += c.quantity;
-            if (c.state == State::COMPLETED) restored += c.last_verified;
+            if (c.state == State::COMPLETED) {
+                restored += c.last_verified;
+                paid_not_restored += std::max<Quantity>(0, paid_for - c.last_verified);
+            }
+            if (c.state == State::EXPIRED) paid_not_restored += paid_for;
             paid += c.paid;
+            paid_reference += c.paid_reference;
         }
         BOOST_REQUIRE_EQUAL(b.reserved, reserved);
         BOOST_REQUIRE_EQUAL(b.restored, restored);
+        BOOST_REQUIRE_EQUAL(b.paid_not_restored, paid_not_restored);
+        // The payments of the category never pass its cap at the price.
+        BOOST_REQUIRE(paid_reference <= b.cap * TreeTerms().price_per_unit);
         BOOST_REQUIRE_EQUAL(created, paid);
         BOOST_REQUIRE(CheckBudget(b));
     }
@@ -614,6 +627,154 @@ BOOST_AUTO_TEST_CASE(many_contracts_keep_the_books_balanced)
     BOOST_CHECK(expired > 0);
     BOOST_CHECK(completed > 0);
     BOOST_CHECK(created > 0);
+}
+
+// A budget is a cap: whatever the contracts do, the payments of a category
+// never exceed its cap at the price of the contracts. (Two-model review, 13
+// December 2026: a contract that ended after being paid in part gave its whole
+// reservation back, so the same budget could be paid for again without end.)
+
+// The first stage is paid, then the contract is left to expire, again and again.
+BOOST_AUTO_TEST_CASE(a_budget_is_not_paid_twice_through_expired_contracts)
+{
+    const Quantity cap{1000};
+    Budget b{MakeBudget(TREES, cap)};
+    Units paid_reference{0};
+    int contracts{0};
+    for (int64_t time = 1000; time < 1000 + 60 * 10000; time += 10000) {
+        Contract c;
+        Quantity q{cap};
+        Result r{Result::OVER_BUDGET};
+        while (q > 0 && (r = Accept(b, TreeTerms(), "OEUR", q, time, time + 5000, c)) == Result::OVER_BUDGET) q = q * 7 / 10;
+        if (q == 0) break;
+        BOOST_REQUIRE(r == Result::OK);
+        ++contracts;
+        BOOST_REQUIRE(SubmitClaim(c, q, time + 100) == Result::OK);
+        BOOST_REQUIRE(ConfirmAll(c, b, q, ONE, time + 200).paid); // 30% of the price
+        BOOST_REQUIRE(Expire(c, b, time + 5000) == Result::OK);
+        paid_reference += c.paid_reference;
+        BOOST_REQUIRE(CheckBudget(b));
+    }
+    BOOST_CHECK(contracts >= 2);
+    BOOST_CHECK_MESSAGE(paid_reference <= cap * TreeTerms().price_per_unit,
+                        "paid " << paid_reference << " for a budget worth " << cap * TreeTerms().price_per_unit << " over " << contracts << " contracts");
+}
+
+// Two stages are paid in full, then the last one is verified for one tree:
+// the contract is complete with one tree restored.
+BOOST_AUTO_TEST_CASE(a_budget_is_not_paid_twice_through_contracts_that_end_small)
+{
+    const Quantity cap{1000};
+    Budget b{MakeBudget(TREES, cap)};
+    Units paid_reference{0};
+    int contracts{0};
+    for (int64_t time = 1000; time < 1000 + 60 * 10000; time += 10000) {
+        Contract c;
+        Quantity q{cap};
+        Result r{Result::OVER_BUDGET};
+        while (q > 0 && (r = Accept(b, TreeTerms(), "OEUR", q, time, time + 5000, c)) == Result::OVER_BUDGET) q = q * 7 / 10;
+        if (q == 0) break;
+        BOOST_REQUIRE(r == Result::OK);
+        ++contracts;
+        for (int stage = 0; stage < 3; ++stage) {
+            const Quantity claim{stage < 2 ? q : 1};
+            BOOST_REQUIRE(SubmitClaim(c, claim, time + 100 + stage * 100) == Result::OK);
+            BOOST_REQUIRE(ConfirmAll(c, b, claim, ONE, time + 150 + stage * 100).paid);
+        }
+        BOOST_REQUIRE(c.state == State::COMPLETED);
+        paid_reference += c.paid_reference;
+        BOOST_REQUIRE(CheckBudget(b));
+    }
+    BOOST_CHECK(contracts >= 2);
+    BOOST_CHECK_MESSAGE(paid_reference <= cap * TreeTerms().price_per_unit,
+                        "paid " << paid_reference << " for a budget worth " << cap * TreeTerms().price_per_unit << " over " << contracts << " contracts");
+}
+
+// The figures of rule P12, stage by stage.
+BOOST_AUTO_TEST_CASE(what_a_closed_contract_takes_from_the_budget)
+{
+    // Expired after the first stage (30%) verified for 1,000 trees: 300 trees
+    // of the budget are paid for; the other 700 return.
+    Budget b{MakeBudget(TREES, 50000)};
+    Contract c;
+    BOOST_REQUIRE(Accept(b, TreeTerms(), "OEUR", 1000, 1000, 5000, c) == Result::OK);
+    BOOST_REQUIRE(SubmitClaim(c, 1000, 2000) == Result::OK);
+    BOOST_REQUIRE(ConfirmAll(c, b, 1000, ONE, 2100).paid);
+    BOOST_CHECK_EQUAL(c.paid_units, 1000 * 3000);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 0); // nothing moves while the contract is open
+    BOOST_REQUIRE(Expire(c, b, 5000) == Result::OK);
+    BOOST_CHECK_EQUAL(b.reserved, 0);
+    BOOST_CHECK_EQUAL(b.restored, 0);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 300);
+
+    // Expired with nothing paid: everything returns.
+    Contract idle;
+    BOOST_REQUIRE(Accept(b, TreeTerms(), "OEUR", 500, 6000, 7000, idle) == Result::OK);
+    BOOST_REQUIRE(Expire(idle, b, 7000) == Result::OK);
+    BOOST_CHECK_EQUAL(b.reserved, 0);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 300);
+
+    // Complete, every stage verified in full: 1,000 restored, nothing more.
+    Contract full;
+    BOOST_REQUIRE(Accept(b, TreeTerms(), "OEUR", 1000, 8000, 9000, full) == Result::OK);
+    for (int stage = 0; stage < 3; ++stage) {
+        BOOST_REQUIRE(SubmitClaim(full, 1000, 8100 + stage * 10) == Result::OK);
+        BOOST_REQUIRE(ConfirmAll(full, b, 1000, ONE, 8105 + stage * 10).paid);
+    }
+    BOOST_CHECK_EQUAL(full.paid_units, 1000 * 10000);
+    BOOST_CHECK_EQUAL(b.restored, 1000);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 300);
+
+    // Complete, verified 1,000 then 1,000 then 400: 400 restored; 30% + 40% of
+    // 1,000 and 30% of 400 were paid for, 820 trees, of which 420 not restored.
+    Contract small;
+    BOOST_REQUIRE(Accept(b, TreeTerms(), "OEUR", 1000, 10000, 11000, small) == Result::OK);
+    const Quantity claims[3]{1000, 1000, 400};
+    for (int stage = 0; stage < 3; ++stage) {
+        BOOST_REQUIRE(SubmitClaim(small, claims[stage], 10100 + stage * 10) == Result::OK);
+        BOOST_REQUIRE(ConfirmAll(small, b, claims[stage], ONE, 10105 + stage * 10).paid);
+    }
+    BOOST_CHECK_EQUAL(small.paid_units, 1000 * 3000 + 1000 * 4000 + 400 * 3000);
+    BOOST_CHECK_EQUAL(b.restored, 1400);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 300 + 420);
+
+    // Complete, verified 400 then 400 then 1,000: 1,000 restored, more than the
+    // 580 paid for; nothing is added.
+    Contract late;
+    BOOST_REQUIRE(Accept(b, TreeTerms(), "OEUR", 1000, 12000, 13000, late) == Result::OK);
+    const Quantity late_claims[3]{400, 400, 1000};
+    for (int stage = 0; stage < 3; ++stage) {
+        BOOST_REQUIRE(SubmitClaim(late, late_claims[stage], 12100 + stage * 10) == Result::OK);
+        BOOST_REQUIRE(ConfirmAll(late, b, late_claims[stage], ONE, 12105 + stage * 10).paid);
+    }
+    BOOST_CHECK_EQUAL(b.restored, 2400);
+    BOOST_CHECK_EQUAL(b.paid_not_restored, 720);
+    BOOST_CHECK_EQUAL(b.reserved, 0);
+
+    // A part of a unit paid for takes the whole unit: 30% of one tree is one tree.
+    Budget one{MakeBudget(TREES, 10)};
+    Contract tiny;
+    BOOST_REQUIRE(Accept(one, TreeTerms(), "OEUR", 1, 1000, 5000, tiny) == Result::OK);
+    BOOST_REQUIRE(SubmitClaim(tiny, 1, 2000) == Result::OK);
+    BOOST_REQUIRE(ConfirmAll(tiny, one, 1, ONE, 2100).paid);
+    BOOST_REQUIRE(Expire(tiny, one, 5000) == Result::OK);
+    BOOST_CHECK_EQUAL(one.paid_not_restored, 1);
+
+    // The room left for a new contract counts what was paid for.
+    Budget full_budget{MakeBudget(TREES, 1000)};
+    full_budget.restored = 600;
+    full_budget.paid_not_restored = 300;
+    BOOST_REQUIRE(CheckBudget(full_budget));
+    Contract over;
+    BOOST_CHECK(Accept(full_budget, TreeTerms(), "OEUR", 101, 1000, 5000, over) == Result::OVER_BUDGET);
+    BOOST_CHECK(Accept(full_budget, TreeTerms(), "OEUR", 100, 1000, 5000, over) == Result::OK);
+    // A budget whose three parts pass the cap, or with a negative part, is refused.
+    Budget broken{MakeBudget(TREES, 1000)};
+    broken.restored = 600;
+    broken.paid_not_restored = 401;
+    BOOST_CHECK(!CheckBudget(broken));
+    broken.paid_not_restored = -1;
+    BOOST_CHECK(!CheckBudget(broken));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

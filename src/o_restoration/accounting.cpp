@@ -61,11 +61,21 @@ bool CheckTerms(const Terms& t)
     return t.validation_points >= MIN_VALIDATION_POINTS && t.validation_points <= MAX_VALIDATION_POINTS;
 }
 
+namespace {
+/** Rule P12: the quantity a contract has been paid for, a started unit counting
+ *  as a whole one. At most the contract's quantity. */
+Quantity PaidFor(const Contract& c)
+{
+    return (c.paid_units + SHARE_TOTAL - 1) / SHARE_TOTAL;
+}
+} // namespace
+
 bool CheckBudget(const Budget& b)
 {
     if (b.cap < 0 || b.cap > MAX_CAP) return false;
-    if (b.reserved < 0 || b.restored < 0) return false;
-    return b.reserved <= b.cap && b.restored <= b.cap - b.reserved;
+    if (b.reserved < 0 || b.restored < 0 || b.paid_not_restored < 0) return false;
+    if (b.reserved > b.cap || b.restored > b.cap - b.reserved) return false;
+    return b.paid_not_restored <= b.cap - b.reserved - b.restored;
 }
 
 Result Accept(Budget& b, const Terms& terms, const std::string& birth_currency, Quantity quantity,
@@ -77,7 +87,7 @@ Result Accept(Budget& b, const Terms& terms, const std::string& birth_currency, 
     if (birth_currency.empty()) return Result::BAD_CURRENCY;
     if (quantity < 1 || quantity > MAX_QUANTITY) return Result::BAD_QUANTITY;
     if (!IsValidTime(time) || !IsValidTime(deadline) || deadline <= time) return Result::BAD_TIME;
-    if (quantity > b.cap - b.reserved - b.restored) return Result::OVER_BUDGET;
+    if (quantity > b.cap - b.reserved - b.restored - b.paid_not_restored) return Result::OVER_BUDGET;
 
     b.reserved += quantity;
     Contract c;
@@ -152,6 +162,8 @@ Outcome Validate(Contract& c, Budget& b, int point, bool accept, Quantity confir
 
     c.paid_reference += *reference;
     c.paid += *amount;
+    // Rule P12. At most quantity x 10,000 over the stages: 10^16.
+    c.paid_units += verified * c.terms.stage_shares[c.stage];
     c.last_verified = verified;
     ++c.stage;
     ClearClaim(c);
@@ -161,6 +173,9 @@ Outcome Validate(Contract& c, Budget& b, int point, bool accept, Quantity confir
         c.state = State::COMPLETED;
         b.reserved -= c.quantity;
         b.restored += verified;
+        // Rule P12: what was paid for beyond the quantity restored.
+        const Quantity paid_for{PaidFor(c)};
+        if (paid_for > verified) b.paid_not_restored += paid_for - verified;
     }
     out.settled = true;
     out.paid = true;
@@ -182,6 +197,8 @@ Result Expire(Contract& c, Budget& b, int64_t time)
     ClearClaim(c);
     c.last_event = time;
     b.reserved -= c.quantity;
+    // Rule P12: what was paid for does not return to the budget.
+    b.paid_not_restored += PaidFor(c);
     return Result::OK;
 }
 
