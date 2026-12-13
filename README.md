@@ -67,7 +67,7 @@ otherwise.
 - **Build and tests**: Linux build with CMake; CI builds every pull request and
   runs the unit tests and five O functional tests on a local test network
   (regtest). CI is green when no test fails outside a tracked list of known
-  failures (49 of 166 unit-test programs today, about 30 of them for one cause:
+  failures (49 of 167 unit-test programs today, about 30 of them for one cause:
   the mainnet genesis block is not mined). A new failure turns it red.
 - **O messages have a fixed form**: a user verification, a water price, an
   exchange rate, a validation and an invitation are written and read back the
@@ -83,6 +83,10 @@ otherwise.
   the theoretical and the measured rate, as a percentage, times the volume; it
   is carried as extra outputs on the miner's reward transaction; every node
   refuses a block that carries another mint than the one it computes.
+- **A water price is a price per liter, whatever the bottle**: the signed
+  message carries the container, metric or not (the US and the imperial ounce,
+  pint, quart and gallon are separate units); one container of 0.9 to 1.1
+  liters is a measurement, and the averages read the price of one liter.
 - **The rate between two O currencies** is the ratio of their water prices,
   with no fiat exchange rate.
 - **O state follows the chain**: the identity and measurement databases are
@@ -209,7 +213,8 @@ See [INSTALL.md](INSTALL.md) and the wiki
 ## 📊 How It Works
 
 1. **Water-price measurement & rate setting**: users and bots measure bottled
-   water prices (0.9–1.1 L containers) in local fiat currencies, with URL or
+   water prices (one container of 0.9–1.1 L, brought to the price of one
+   liter) in local fiat currencies, with URL or
    photo+GPS proof, validated by humans. The statistical average of accepted
    measurements sets each O currency's value; cross-currency rates derive from
    those values.
