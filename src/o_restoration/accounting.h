@@ -24,8 +24,9 @@
  *      and locks nothing: it reserves a quantity of the category's budget.
  *      (article, "no proof, no mint"; decided 12 December 2026)
  *  P2  A budget is a cap in physical units for one category (tons, kg,
- *      trees...): the damage to undo. Quantity reserved by open contracts
- *      plus quantity restored never exceeds the cap.
+ *      trees...): the damage to undo. Quantity reserved by open contracts,
+ *      plus quantity restored, plus quantity paid for and not restored
+ *      (rule P12), never exceeds the cap.
  *  P3  A price is data, not a constant: the terms of a contract carry the
  *      price per unit, fixed when the contract is accepted.
  *      (decided 12 December 2026: prices are to be set and may follow the
@@ -52,9 +53,22 @@
  *  P9  When the last stage is paid the contract is complete: its reservation
  *      leaves the budget and the quantity verified at the last stage is
  *      counted as restored.
- *  P10 A contract that is not complete at its deadline expires: the whole
- *      reservation returns to the budget. Stages already paid stay paid.
+ *  P10 A contract that is not complete at its deadline expires. Stages
+ *      already paid stay paid. What was not paid for returns to the budget
+ *      (rule P12).
  *  P11 Events of a contract are applied in time order.
+ *  P12 Every unit of a budget can be paid for once. A stage paid for a
+ *      verified quantity uses that quantity times the share of the stage
+ *      (30% paid on 1,000 trees uses 300 trees). When a contract closes, the
+ *      quantity paid for is rounded up to a whole unit; what exceeds the
+ *      quantity restored (all of it for an expired contract) stays counted in
+ *      the budget as paid for and not restored. So the payments of a category
+ *      never exceed its cap at the price of its contracts.
+ *      (two-model review, 13 December 2026: an expired contract gave its
+ *      whole reservation back, and a contract complete on a small last stage
+ *      counted only that stage, so one budget could be paid for without end.
+ *      "In proportion to the share" is a reading; the other one is to count
+ *      the whole quantity verified at the last paid stage.)
  */
 namespace ORestoration {
 
@@ -109,6 +123,7 @@ struct Budget {
     Quantity cap{0};
     Quantity reserved{0};  //!< by open contracts
     Quantity restored{0};  //!< verified at the last stage of completed contracts
+    Quantity paid_not_restored{0};  //!< paid for in closed contracts beyond what they restored (rule P12)
 
     friend bool operator==(const Budget& a, const Budget& b) = default;
 };
@@ -130,6 +145,7 @@ struct Contract {
     Quantity last_verified{0};        //!< quantity verified at the last paid stage
     Units paid_reference{0};
     Units paid{0};                    //!< in the birth currency
+    int64_t paid_units{0};            //!< quantity paid for, in ten-thousandths of a unit: sum of verified x share (rule P12)
     int64_t last_event{0};
 
     friend bool operator==(const Contract& a, const Contract& b) = default;
