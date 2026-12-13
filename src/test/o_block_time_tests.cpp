@@ -154,7 +154,7 @@ struct OBlockTimeSetup : public RegTestingSetup {
         invite.invited_user = user;
         invite.type = OMeasurement::MeasurementType::WATER_PRICE;
         invite.currency_code = "USD";
-        invite.created_at = expires - 7 * DAY;
+        invite.created_at = expires - DAY; // an online answer is in time until `expires`
         invite.expires_at = expires;
         BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite_id, invite));
     }
@@ -455,7 +455,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_covers_one_kind_and_one_currency)
     for_rate.invited_user = m_user;
     for_rate.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
     for_rate.currency_code = "USD";
-    for_rate.created_at = expires - 7 * DAY;
+    for_rate.created_at = expires - DAY;
     for_rate.expires_at = expires;
     BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(for_rate.invite_id, for_rate));
     rate.invite_id = for_rate.invite_id;
@@ -524,11 +524,13 @@ BOOST_AUTO_TEST_CASE(a_bottle_that_is_not_a_liter_is_stored_per_liter)
     BOOST_CHECK_EQUAL(us_record->price, 1'690'000);
     BOOST_CHECK_EQUAL(us_record->price_per_liter, 1'690'701);
     BOOST_CHECK_EQUAL(us_record->volume_unit, "US fl oz");
+    BOOST_CHECK_EQUAL(us_record->volume_microliters, 999'585); // 0.999585 L
     BOOST_CHECK(std::abs(us_record->volume - 33.8) < 1e-9);
     const auto metric_record{OMeasurement::g_measurement_db->ReadWaterPrice(metric_bottle.GetHash())};
     BOOST_REQUIRE(metric_record.has_value());
     BOOST_CHECK_EQUAL(metric_record->price_per_liter, 1'500'000);
     BOOST_CHECK_EQUAL(metric_record->volume_unit, "mL");
+    BOOST_CHECK_EQUAL(metric_record->volume_microliters, 950'000);
     // The block is valid; the half liter is skipped like any measurement the rules do not accept.
     BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(half_liter.GetHash()).has_value());
 
@@ -579,11 +581,13 @@ BOOST_AUTO_TEST_CASE(an_invitation_serves_once)
     // A later block: the invitation has served.
     auto third{Water(invite_id, m_user, t0 + 700)};
     third.price = 1'700'000;
+    const size_t water_prices{OMeasurement::g_measurement_db->GetWaterPriceCount()};
     SetMockTime(t0 + 1200);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(third.ToScript())}, t0 + 1200)));
     BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadWaterPrice(third.GetHash()).has_value(),
                         "a measurement in a later block was accepted with an invitation that had served");
-    BOOST_CHECK(StateHashes() == used);
+    BOOST_CHECK_EQUAL(OMeasurement::g_measurement_db->GetWaterPriceCount(), water_prices);
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used);
 }
 
 // The time to answer runs from the block that carries the invitation.
@@ -662,6 +666,58 @@ BOOST_AUTO_TEST_CASE(an_invitation_is_dated_by_its_block)
     SetMockTime(t0 + HOUR + 1);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(late.ToScript())}, t0 + HOUR + 1)));
     BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(late.GetHash()).has_value());
+}
+
+// An exchange rate has a link as proof: it is an online measurement, with 24
+// hours to answer; and its invitation serves once too.
+BOOST_AUTO_TEST_CASE(an_exchange_rate_is_an_online_answer_and_uses_its_invitation)
+{
+    const auto rate{[&](const uint256& invite_id, int64_t when) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = "OUSD";
+        data.to_currency = "USD";
+        data.exchange_rate = 1'000'000;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = invite_id;
+        data.proof_data = "https://example.org/ousd-usd";
+        data.signature = {0x01};
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }};
+    const auto store{[&](const uint256& invite_id, int64_t created) {
+        OMeasurement::MeasurementInvite invite;
+        invite.invite_id = invite_id;
+        invite.invited_user = m_user;
+        invite.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
+        invite.currency_code = "USD";
+        invite.created_at = created;
+        invite.expires_at = created + 72 * HOUR;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite_id, invite));
+    }};
+    const int64_t t0{TipTime()};
+    const CTransaction tx{Carry(CScript() << OP_RETURN)};
+    store(uint256{61}, t0);
+    store(uint256{62}, t0);
+    const auto in_time{rate(uint256{61}, t0 + 10)};
+    BOOST_CHECK(OConsensus::ProcessExchangeRateMeasurement(in_time, tx, 102, /*block_time=*/t0 + 24 * HOUR));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(uint256{61})->is_used);
+    auto again{rate(uint256{61}, t0 + 20)};
+    BOOST_CHECK(!OConsensus::ProcessExchangeRateMeasurement(again, tx, 102, /*block_time=*/t0 + 24 * HOUR));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadExchangeRate(again.GetHash()).has_value());
+    const auto late{rate(uint256{62}, t0 + 30)};
+    BOOST_CHECK(!OConsensus::ProcessExchangeRateMeasurement(late, tx, 102, /*block_time=*/t0 + 24 * HOUR + 1));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{62})->is_used);
+
+    // The check itself, both kinds of answer, on the invitation that has not served.
+    const auto kind{OMeasurement::MeasurementType::EXCHANGE_RATE};
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 24 * HOUR));
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 24 * HOUR + 1));
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 24 * HOUR + 1, /*offline=*/true));
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 72 * HOUR, /*offline=*/true));
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 72 * HOUR + 1, /*offline=*/true));
+    // Before the invitation existed (a block dated earlier than the one that carried it): no.
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 - 1));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

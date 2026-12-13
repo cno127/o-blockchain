@@ -130,6 +130,19 @@ inline bool IsContainerAccepted(int64_t quantity, uint8_t unit)
     return scaled >= CONTAINER_MIN_MILLILITERS * info->liters_den && scaled <= CONTAINER_MAX_MILLILITERS * info->liters_den;
 }
 
+/** The size of the container in millionths of a liter (microliters), rounded
+ *  down: 33.8 US fl oz is 999,585. For the record of a measurement; the price
+ *  per liter below is worked out from the quantity and the unit, not from this
+ *  rounded figure. */
+inline std::optional<int64_t> ContainerMicroliters(int64_t quantity, uint8_t unit)
+{
+    const auto info{GetContainerUnit(unit)};
+    if (!info || quantity <= 0 || quantity > MAX_CONTAINER_QUANTITY) return std::nullopt;
+    // quantity / 1000 units, times num / den liters, times 10^6. At most
+    // 10^7 * 473,176,473 * 1000 = 4.7 * 10^18: inside a 64-bit number.
+    return quantity * info->liters_num * 1000 / info->liters_den;
+}
+
 /** The price of one liter, from the price paid for the container, in the unit
  *  of the price given (millionths of the fiat unit in a measurement):
  *

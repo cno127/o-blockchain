@@ -139,6 +139,27 @@ BOOST_AUTO_TEST_CASE(one_container_of_about_a_liter)
     BOOST_CHECK(!IsContainerAccepted(MAX_CONTAINER_QUANTITY + 1, ML));
 }
 
+// The size in millionths of a liter, as the record of a measurement keeps it.
+BOOST_AUTO_TEST_CASE(the_container_in_liters)
+{
+    const auto microliters{[](int64_t quantity, uint8_t unit) { return ContainerMicroliters(quantity, unit).value_or(-1); }};
+    BOOST_CHECK_EQUAL(microliters(1'000, L), 1'000'000);
+    BOOST_CHECK_EQUAL(microliters(950, L), 950'000);
+    BOOST_CHECK_EQUAL(microliters(950'000, ML), 950'000);
+    BOOST_CHECK_EQUAL(microliters(33'800, US_FLOZ), 999'585);   // 0.9995852992125 L
+    BOOST_CHECK_EQUAL(microliters(32'000, US_FLOZ), 946'352);   // 0.946352946 L
+    BOOST_CHECK_EQUAL(microliters(1'000, US_QUART), 946'352);
+    BOOST_CHECK_EQUAL(microliters(35'200, UK_FLOZ), 1'000'139); // 1.0001398 L
+    BOOST_CHECK_EQUAL(microliters(1'000, UK_PINT), 568'261);
+    BOOST_CHECK_EQUAL(microliters(1'000, US_GAL), 3'785'411);
+    // The largest quantity a message may carry, in the largest unit: no overflow.
+    BOOST_CHECK_EQUAL(microliters(MAX_CONTAINER_QUANTITY, US_GAL), 37'854'117'840);
+    BOOST_CHECK(!ContainerMicroliters(0, L));
+    BOOST_CHECK(!ContainerMicroliters(-1, L));
+    BOOST_CHECK(!ContainerMicroliters(1'000, 10));
+    BOOST_CHECK(!ContainerMicroliters(MAX_CONTAINER_QUANTITY + 1, L));
+}
+
 BOOST_AUTO_TEST_CASE(what_gives_no_price)
 {
     BOOST_CHECK(!PricePerLiter(0, 1'000, L));
