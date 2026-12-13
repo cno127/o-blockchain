@@ -40,6 +40,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -527,6 +529,200 @@ BOOST_AUTO_TEST_CASE(the_largest_mint_fits_in_a_block)
 
     BOOST_REQUIRE(Submit(one));
     BOOST_CHECK_EQUAL(Height(), height + 1);
+}
+
+// ---------------------------------------------------------------------------
+// No limit on the amount of a mint (decided 13 December 2026).
+//
+// The inherited code holds every amount under 21 trillion O (MAX_MONEY), the
+// total of a transaction included. A mint travels in the reward transaction,
+// so a mint above that could not be put in a block, and while it was due no
+// block could be built at all.
+// ---------------------------------------------------------------------------
+namespace {
+//! What a block's mint may reach: a limit of the 64-bit number format, not of the rule.
+constexpr CAmount BLOCK_MINT_CEILING{9'000'000'000'000'000'000};
+
+//! OUSD stable; the given currency away from its reference by `gap` (1.0 = 100%), for longer than the waiting period.
+void MakeDueWithGap(const std::string& currency, double gap)
+{
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, 0);
+    g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0 + gap, 1.0, -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+}
+
+//! The payments of a mint added up per recipient, in order of first appearance.
+std::vector<std::pair<CScript, CAmount>> PerRecipient(const std::vector<CTxOut>& outputs)
+{
+    std::vector<std::pair<CScript, CAmount>> sums;
+    for (const CTxOut& out : outputs) {
+        if (out.nValue == 0) continue; // a marker
+        auto it{std::find_if(sums.begin(), sums.end(), [&](const auto& s) { return s.first == out.scriptPubKey; })};
+        if (it == sums.end()) sums.emplace_back(out.scriptPubKey, out.nValue); else it->second += out.nValue;
+    }
+    return sums;
+}
+} // namespace
+
+// A share larger than one payment can hold is paid as several payments to the
+// same recipient; the block is built, accepted, removed and taken back.
+BOOST_AUTO_TEST_CASE(a_mint_too_large_for_one_payment_is_paid_in_several)
+{
+    AddUsers(2);
+    const CAmount volume{g_stabilization_mining.GetTransactionVolumeInCurrency("OEUR", *NewBlock())};
+    BOOST_REQUIRE(volume > 0);
+    MakeDueWithGap("OEUR", 5.5 * static_cast<double>(MAX_MONEY) / static_cast<double>(volume));
+    const int height{4};
+
+    std::shared_ptr<CBlock> block;
+    std::string why;
+    try { block = NewBlock(); } catch (const std::exception& e) { why = e.what(); }
+    BOOST_REQUIRE_MESSAGE(block, "the node cannot build a block while this mint is due: " << why);
+
+    const CAmount due{g_stabilization_mining.CalculateCoinsForCurrency("OEUR", *block, height)};
+    BOOST_CHECK(due > 5 * MAX_MONEY && due < 6 * MAX_MONEY);
+    const CoinbaseMint mint{ReadCoinbaseMint(block->vtx[0]->vout)};
+    BOOST_REQUIRE(mint.well_formed);
+    BOOST_REQUIRE_EQUAL(mint.groups.size(), 1U);
+    BOOST_CHECK_EQUAL(mint.total, due); // the formula, whole
+    for (const CTxOut& out : mint.outputs) BOOST_CHECK(MoneyRange(out.nValue)); // each payment can be spent
+    // Two recipients, half each (to one unit), three payments each.
+    const auto shares{PerRecipient(mint.outputs)};
+    BOOST_REQUIRE_EQUAL(shares.size(), 2U);
+    BOOST_CHECK_EQUAL(shares[0].second + shares[1].second, due);
+    BOOST_CHECK(shares[0].second - shares[1].second >= 0 && shares[0].second - shares[1].second <= 1);
+    BOOST_CHECK_EQUAL(mint.groups[0].second, 6U);
+    BOOST_CHECK_EQUAL(mint.miner_value, Subsidy(height)); // the miner has the subsidy and nothing of the mint
+    BOOST_CHECK_EQUAL(block->vtx[0]->GetValueOut(), Subsidy(height) + due);
+    BOOST_CHECK((g_stabilization_mining.ExpectedMintOutputs(*block, height) == mint.outputs));
+
+    BOOST_CHECK_EQUAL(Verdict(*block), "");
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_EQUAL(Height(), height);
+    CheckMintCoins(*block, /*present=*/true);
+
+    // A recipient spends the payments one transaction at a time: one payment
+    // of 21 trillion O is accepted as an input, two in one transaction are not.
+    {
+        const Txid txid{block->vtx[0]->GetHash()};
+        std::vector<uint32_t> full;
+        for (uint32_t i = 0; i < block->vtx[0]->vout.size(); ++i) {
+            if (mint.is_mint[i] && block->vtx[0]->vout[i].nValue == MAX_MONEY) full.push_back(i);
+        }
+        BOOST_REQUIRE(full.size() >= 2);
+        LOCK(cs_main);
+        const CCoinsViewCache& view{m_node.chainman->ActiveChainstate().CoinsTip()};
+        CMutableTransaction one;
+        one.vin.emplace_back(COutPoint{txid, full[0]});
+        one.vout.emplace_back(MAX_MONEY - 1000, CScript() << OP_TRUE);
+        TxValidationState state_one;
+        CAmount fee{0};
+        BOOST_CHECK(Consensus::CheckTxInputs(CTransaction{one}, state_one, view, height + COINBASE_MATURITY, fee));
+        BOOST_CHECK_EQUAL(fee, 1000);
+        CMutableTransaction two{one};
+        two.vin.emplace_back(COutPoint{txid, full[1]});
+        TxValidationState state_two;
+        BOOST_CHECK(!Consensus::CheckTxInputs(CTransaction{two}, state_two, view, height + COINBASE_MATURITY, fee));
+        BOOST_CHECK_EQUAL(state_two.GetRejectReason(), "bad-txns-inputvalues-outofrange");
+    }
+
+    DisconnectTip();
+    BOOST_CHECK_EQUAL(Height(), height - 1);
+    CheckMintCoins(*block, /*present=*/false);
+    ReconnectTip();
+    BOOST_CHECK_EQUAL(Height(), height);
+    CheckMintCoins(*block, /*present=*/true);
+}
+
+// However large the gap, the mint stops at what a block can carry, and the
+// chain goes on: 90 quadrillion O, in at most 5,000 payments.
+BOOST_AUTO_TEST_CASE(a_mint_stops_at_what_a_block_can_carry)
+{
+    AddUsers(1000);
+    MakeDueWithGap("OEUR", 1e300);
+    const int height{4};
+
+    std::shared_ptr<CBlock> block;
+    std::string why;
+    try { block = NewBlock(); } catch (const std::exception& e) { why = e.what(); }
+    BOOST_REQUIRE_MESSAGE(block, "the node cannot build a block while this mint is due: " << why);
+
+    BOOST_CHECK_EQUAL(g_stabilization_mining.CalculateCoinsForCurrency("OEUR", *block, height), BLOCK_MINT_CEILING);
+    const CoinbaseMint mint{ReadCoinbaseMint(block->vtx[0]->vout)};
+    BOOST_REQUIRE(mint.well_formed);
+    BOOST_REQUIRE_EQUAL(mint.groups.size(), 1U);
+    BOOST_CHECK_EQUAL(mint.total, BLOCK_MINT_CEILING);
+    BOOST_CHECK(mint.groups[0].second <= static_cast<uint32_t>(OConsensus::MINT_OUTPUTS_PER_BLOCK));
+    for (const CTxOut& out : mint.outputs) BOOST_CHECK(MoneyRange(out.nValue));
+    // 4,285 payments of 21 trillion O are needed whoever receives them: the
+    // other 715 of the 5,000 are the number of recipients.
+    const auto shares{PerRecipient(mint.outputs)};
+    BOOST_CHECK_EQUAL(shares.size(), 715U);
+    CAmount low{shares[0].second}, high{shares[0].second}, sum{0};
+    for (const auto& [script, amount] : shares) { low = std::min(low, amount); high = std::max(high, amount); sum += amount; }
+    BOOST_CHECK(high - low <= 1);
+    BOOST_CHECK_EQUAL(sum, BLOCK_MINT_CEILING);
+    BOOST_CHECK_EQUAL(mint.miner_value, Subsidy(height));
+
+    BOOST_CHECK_EQUAL(Verdict(*block), "");
+    BOOST_REQUIRE(Submit(block));
+    CheckMintCoins(*block, /*present=*/true);
+    DisconnectTip();
+    CheckMintCoins(*block, /*present=*/false);
+    ReconnectTip();
+    CheckMintCoins(*block, /*present=*/true);
+
+    // The next block carries its own.
+    std::shared_ptr<CBlock> next;
+    try { next = NewBlock(); } catch (const std::exception& e) { why = e.what(); }
+    BOOST_REQUIRE_MESSAGE(next, "no block after it: " << why);
+    BOOST_REQUIRE(Submit(next));
+    BOOST_CHECK_EQUAL(Height(), height + 1);
+}
+
+// Two currencies at the ceiling in the same block share it equally.
+BOOST_AUTO_TEST_CASE(two_currencies_share_what_a_block_can_carry)
+{
+    AddUsers(10);
+    MakeDueWithGap("OEUR", 1e300);
+    MakeDueWithGap("OJPY", 1e300);
+    const int height{4};
+
+    std::shared_ptr<CBlock> block;
+    std::string why;
+    try { block = NewBlock(); } catch (const std::exception& e) { why = e.what(); }
+    BOOST_REQUIRE_MESSAGE(block, "the node cannot build a block while these mints are due: " << why);
+
+    const CoinbaseMint mint{ReadCoinbaseMint(block->vtx[0]->vout)};
+    BOOST_REQUIRE(mint.well_formed);
+    BOOST_REQUIRE_EQUAL(mint.groups.size(), 2U);
+    BOOST_CHECK_EQUAL(mint.total, BLOCK_MINT_CEILING);
+    // Each group: its marker, then its payments.
+    size_t at{0};
+    for (const auto& [currency, count] : mint.groups) {
+        BOOST_CHECK(count <= static_cast<uint32_t>(OConsensus::MINT_OUTPUTS_PER_BLOCK / 2));
+        CAmount group_total{0};
+        for (size_t j = at + 1; j <= at + count; ++j) group_total += mint.outputs[j].nValue;
+        BOOST_CHECK_MESSAGE(group_total == BLOCK_MINT_CEILING / 2, currency << " mints " << group_total);
+        at += count + 1;
+    }
+    BOOST_CHECK_EQUAL(Verdict(*block), "");
+    BOOST_REQUIRE(Submit(block));
+    CheckMintCoins(*block, /*present=*/true);
+}
+
+// A block whose reward transaction totals more than 21 trillion O without a
+// mint being due is still refused, and so is one where the miner takes a
+// payment of the mint.
+BOOST_AUTO_TEST_CASE(a_large_reward_transaction_without_its_mint_is_refused)
+{
+    AddUsers(2);
+    const auto plain{NewBlock()};
+    const auto inflated{Changed(*plain, [](CMutableTransaction& coinbase) {
+        for (int i = 0; i < 3; ++i) coinbase.vout.emplace_back(MAX_MONEY, MINER);
+    })};
+    BOOST_CHECK(Verdict(*inflated) != "");
+    BOOST_CHECK(!Submit(inflated));
+    BOOST_CHECK_EQUAL(Height(), 3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
