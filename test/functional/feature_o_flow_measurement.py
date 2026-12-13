@@ -14,6 +14,7 @@ the nodes still agree afterwards, and a restart.
 """
 import json
 import time
+from fractions import Fraction
 
 from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
@@ -179,6 +180,36 @@ class OFlowMeasurement(BitcoinTestFramework):
             expect(not value["is_statistically_significant"], "one measurement was given as significant")
             return value
         flow.check("WP-07", "both nodes give the same average water price for USD", average, needs=["WP-05"])
+
+        def non_metric_bottle():
+            # A bottle that is not a liter and not metric: 1.69 dollars for 33.8 US fluid ounces.
+            mine_quietly(wa, wa.submitinvitetx("c3" * 32, measurer_pubkey, "water_price", "USD", "1900000000")["tx_hex"])
+            r = wb.submitwaterpricetx("USD", "1690000", "c3" * 32, "url", "https://example.org/water-33.8-fl-oz",
+                                      measurer_pubkey, "33.8", "US fl oz")
+            expect(r["container"] == "33.800 US fl oz", f"the container was read as {r['container']}")
+            # Worked out here, apart from the node, from the definition of the US gallon:
+            # 231 cubic inches of 2.54 cm, 128 fluid ounces to the gallon.
+            liters = Fraction("33.8") * 231 * Fraction("0.254") ** 3 / 128
+            per_liter = int(Fraction(1690000) / liters)
+            expect(per_liter == 1690701, f"this test computes {per_liter}")
+            expect(abs(float(r["price_per_liter"]) * 1000000 - per_liter) < 0.001,
+                   f"the wallet gives {r['price_per_liter']} a liter, not {per_liter / 1000000}")
+            mine_quietly(wb, r["tx_hex"])
+            value = same_on_all([a, b], lambda n: n.getaveragewaterpricewithconfidence("USD", 7))
+            expect(value["measurement_count"] == 2, f"{value['measurement_count']} measurements, not 2")
+            # The average of 1.50 a liter and 1.690701 a liter, not of 1.50 and the 1.69 paid.
+            wanted = (1500000 + per_liter) / 2 / 1000000
+            expect(abs(float(value["average_price"]) - wanted) < 1e-9, f"the average is {value['average_price']}, not {wanted}")
+            # Not one container of about a liter, and an ounce without its system: refused by the wallet.
+            for quantity, unit in (("0.5", "L"), ("1", "US gal"), ("33.8", "fl oz")):
+                try:
+                    wb.submitwaterpricetx("USD", "1690000", "c3" * 32, "url", "https://example.org/x", measurer_pubkey, quantity, unit)
+                except Exception:
+                    continue
+                expect(False, f"a container of {quantity} {unit} was accepted")
+            return value
+        flow.check("WP-08", "a bottle of 33.8 US fluid ounces is averaged at its price per liter, the same on both nodes",
+                   non_metric_bottle, needs=["WP-07"])
 
         # ---- exchange rate -----------------------------------------------------------------------
         def create_rate():

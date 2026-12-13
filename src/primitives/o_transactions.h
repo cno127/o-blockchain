@@ -5,6 +5,7 @@
 #ifndef BITCOIN_PRIMITIVES_O_TRANSACTIONS_H
 #define BITCOIN_PRIMITIVES_O_TRANSACTIONS_H
 
+#include <primitives/o_container.h>
 #include <primitives/o_key.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -13,6 +14,7 @@
 #include <uint256.h>
 #include <util/strencodings.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -102,7 +104,9 @@ public:
     static constexpr int64_t MAX_PRICE{1'000'000'000'000'000};
 
     std::string currency_code;               // USD, EUR, JPY, etc.
-    int64_t price;                           // Price * 1,000,000 (6 decimal places)
+    int64_t price;                           // Price PAID FOR THE CONTAINER * 1,000,000 (6 decimal places)
+    int64_t container_quantity;              // Size of the container, in thousandths of container_unit (33.8 fl oz = 33,800)
+    uint8_t container_unit;                  // A ContainerUnit (primitives/o_container.h)
     OKey measurer;                           // Who submitted the measurement (algorithm byte + key)
     int64_t timestamp;                       // When measured
     uint256 invite_id;                       // Measurement invitation ID
@@ -111,18 +115,23 @@ public:
     std::vector<unsigned char> signature;    // Measurer's signature
     
     CWaterPriceMeasurementData()
-        : currency_code(), price(0), measurer(), timestamp(0),
+        : currency_code(), price(0), container_quantity(CONTAINER_QUANTITY_UNITS),
+          container_unit(static_cast<uint8_t>(ContainerUnit::LITER)), measurer(), timestamp(0),
           invite_id(), proof_type(), proof_data(), signature() {}
     
     SERIALIZE_METHODS(CWaterPriceMeasurementData, obj) {
-        READWRITE(obj.currency_code, obj.price, obj.measurer, obj.timestamp,
+        READWRITE(obj.currency_code, obj.price, obj.container_quantity, obj.container_unit, obj.measurer, obj.timestamp,
                   obj.invite_id, obj.proof_type, obj.proof_data, obj.signature);
     }
+
+    /** The price of ONE LITER, in millionths of the fiat unit: what the
+     *  averages use. Nothing when the price or the container gives none. */
+    std::optional<int64_t> PricePerLiter() const { return OTransactions::PricePerLiter(price, container_quantity, container_unit); }
     
     /** Validate the measurement data */
     bool IsValid() const;
     
-    /** Get price as double */
+    /** The price paid for the container, as double */
     double GetPriceAsDouble() const { return static_cast<double>(price) / 1000000.0; }
     
     /** Get hash for signing/verification */

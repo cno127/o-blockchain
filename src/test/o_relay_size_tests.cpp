@@ -139,12 +139,17 @@ BOOST_AUTO_TEST_CASE(each_o_message_type_is_relayed_by_default)
 
 BOOST_AUTO_TEST_CASE(longest_url_proof_the_node_accepts_is_relayed_by_default)
 {
-    // The largest message for which the code states a cap. 16 bytes are kept
-    // free for format changes under review (one-byte pushes, algorithm byte).
+    // The largest message for which the code states a cap: 689 bytes of the
+    // 700 a node relays by default. (This check kept 16 bytes free for two
+    // format changes then under review, the one-byte pushes and the algorithm
+    // byte; both are in. The container of the measurement, a quantity and a
+    // unit, then took 9 bytes: 11 are left. The exact size is checked, so the
+    // next change of format shows here.)
     const auto w{WaterPrice(URL_PROOF_MAX)};
     BOOST_CHECK(w.IsValid());
     BOOST_TEST_MESSAGE("WATER_PRICE, URL proof of 500: " << w.ToScript().size());
-    BOOST_CHECK_LE(w.ToScript().size() + 16, MAX_OP_RETURN_RELAY);
+    BOOST_CHECK_EQUAL(w.ToScript().size(), 689U);
+    BOOST_CHECK_LE(w.ToScript().size() + 11, MAX_OP_RETURN_RELAY);
     BOOST_CHECK(RelayedByDefault(w.ToScript()));
 }
 

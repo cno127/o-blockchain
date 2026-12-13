@@ -103,9 +103,9 @@ struct WaterPriceMeasurement {
     CPubKey submitter;
     std::string currency_code;       // USD, EUR, JPY, etc.
     int64_t price;                   // Price FOR THE CONTAINER, in millionths of the fiat unit (WATER_PRICE_UNITS)
-    double volume;                   // Volume of container (e.g., 1.0, 0.95, 33.8)
-    std::string volume_unit;         // Unit: "L", "ml", "fl oz", etc.
-    int64_t price_per_liter;         // Price per liter (pro-rated), same scale as `price`
+    double volume;                   // Volume of container (e.g., 1.0, 0.95, 33.8): for display, no rule reads it
+    std::string volume_unit;         // Its unit, as primitives/o_container.h names it ("L", "mL", "US fl oz", ...)
+    int64_t price_per_liter;         // Price of ONE LITER, same scale as `price`: WHAT EVERY AVERAGE READS
     std::string location;            // Geographic location (for offline measurements)
     std::string source_url;          // Source URL (for online measurements)
     std::string proof_image_hash;    // IPFS or SHA256 hash of proof image
