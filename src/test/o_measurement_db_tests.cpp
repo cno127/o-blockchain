@@ -556,15 +556,16 @@ BOOST_AUTO_TEST_CASE(an_older_database_gets_its_invitation_index_when_opened)
     }
     const uint256 with_index{db->GetStateHash()};
 
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 0U); // the index was kept by every write
     db->DropInviteIndexForTest(); // the invitations are there, the index is not
     BOOST_CHECK(db->GetStateHash() != with_index);
     BOOST_CHECK_EQUAL(db->GetInviteCount(), 5U);
     BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 0U);
 
-    db->EnsureInviteIndex(); // what opening the database does
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 5U); // what opening the database does
     BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 5U);
     BOOST_CHECK(db->GetStateHash() == with_index);
-    db->EnsureInviteIndex(); // a second time changes nothing
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 0U); // built once: a second opening reads nothing
     BOOST_CHECK(db->GetStateHash() == with_index);
 }
 

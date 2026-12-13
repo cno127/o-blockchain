@@ -132,8 +132,9 @@ public:
     /** The index of the invitations: one small key per invitation (kind and
      *  currency, date, id), kept beside the records by every write and erase.
      *  This builds it for a database that has none. Called when the database
-     *  is opened. */
-    void EnsureInviteIndex();
+     *  is opened. Returns how many invitations it indexed: none when the index
+     *  was already there. */
+    size_t EnsureInviteIndex();
 
     /** Test only: removes that index and its marker. */
     void DropInviteIndexForTest();

@@ -475,6 +475,13 @@ BOOST_AUTO_TEST_CASE(the_measured_share_of_answers_sizes_the_sends)
     BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 42);
     for (int n = 1; n <= 38; ++n) AddInvite(measurements, 7000 + n, NOW);
     BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
+
+    // The exchange rate draw is sized by its own two counts: 190 rates stored for the 300
+    // invitations of that kind made in the day, 10 * 300 / 190 = 16 (with the 836 water
+    // invitations it would be 44).
+    for (int n = 1; n <= 190; ++n) AddRate(measurements, n, NOW - HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x03, "USD"), 16);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

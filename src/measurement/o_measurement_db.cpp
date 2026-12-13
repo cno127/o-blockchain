@@ -483,10 +483,10 @@ size_t CMeasurementDB::CountInvitesInRange(MeasurementType type, const std::stri
     return count;
 }
 
-void CMeasurementDB::EnsureInviteIndex()
+size_t CMeasurementDB::EnsureInviteIndex()
 {
     LOCK(m_db_mutex);
-    if (m_db->Exists(INVITE_INDEX_MARKER)) return;
+    if (m_db->Exists(INVITE_INDEX_MARKER)) return 0;
     CDBBatch batch(*m_db);
     size_t indexed{0};
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
@@ -501,9 +501,10 @@ void CMeasurementDB::EnsureInviteIndex()
     batch.Write(INVITE_INDEX_MARKER, uint8_t{1});
     if (!m_db->WriteBatch(batch, true)) {
         LogPrintf("O Measurement DB: could not write the index of the invitations\n");
-        return;
+        return 0;
     }
     if (indexed > 0) LogPrintf("O Measurement DB: built the index of %d invitations\n", indexed);
+    return indexed;
 }
 
 void CMeasurementDB::DropInviteIndexForTest()
