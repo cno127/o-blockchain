@@ -18,7 +18,7 @@ from decimal import Decimal
 
 from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
-from o_flow import NO_DOC_CHECK, Flow, block_invitations, expect, o_state, same_on_all, sign_o_tx
+from o_flow import NO_DOC_CHECK, Flow, block_invitations, expect, invitation_tx_hex, o_state, same_on_all, sign_o_tx
 
 PAYMENTS = int(os.environ.get("O_FLOW_PAYMENTS", "600"))
 O_TXS = int(os.environ.get("O_FLOW_OTX", "60"))
@@ -90,9 +90,10 @@ class OFlowVolume(BitcoinTestFramework):
                                                          approval, 0, pubkey, str(signed_at))
             self.generateblock(n[0], address, [sign_o_tx(w[1], verification["tx_hex"])], sync_fun=self.sync_blocks)
             signed, relayed = [], None
+            now = n[0].getblock(n[0].getbestblockhash())["time"]
             for i in range(O_TXS):
-                r = w[0].submitinvitetx(f"{i + 1:064x}", pubkey, "water_price", "USD", "1900000000")
-                signed.append(sign_o_tx(w[0], r["tx_hex"]))
+                # Written by hand: no command builds an invitation transaction.
+                signed.append(sign_o_tx(w[0], invitation_tx_hex(f"{i + 1:064x}", pubkey, 2, "USD", now, now + 86400)))
                 w[0].lockunspent(False, [{"txid": v["txid"], "vout": v["vout"]} for v in n[0].decoderawtransaction(signed[-1])["vin"]])
             try:
                 n[0].sendrawtransaction(signed[0])

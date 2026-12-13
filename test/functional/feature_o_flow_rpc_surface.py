@@ -174,13 +174,13 @@ class OFlowRpcSurface(BitcoinTestFramework):
         flow.check("RPC-05", "the node is still running and mining after all those calls", alive)
 
         def wallet_context():
-            # The five 'submit...tx' commands need a wallet. A node with one wallet loaded should serve
+            # The four 'submit...tx' commands need a wallet. A node with one wallet loaded should serve
             # them on its plain address, the way it serves 'sendtoaddress'.
             try:
-                node.submitinvitetx("ab" * 32, "02" + "11" * 32, "water_price", "USD", "1900000000")
+                node.submitwaterpricetx("USD", "1500000", "ab" * 32, "url", "https://example.org/water-1l")
             except JSONRPCException as e:
                 expect("Wallet context not found" not in str(e),
-                       "'submitinvitetx' answers 'Wallet context not found' on the node's plain address; "
+                       "'submitwaterpricetx' answers 'Wallet context not found' on the node's plain address; "
                        "it only works on the /wallet/<name> address")
             return "served on the plain address"
         flow.check("RPC-06", "the O transaction commands find the wallet on the node's plain address",
