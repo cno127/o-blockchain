@@ -335,6 +335,11 @@ BOOST_AUTO_TEST_CASE(a_range_query_reads_only_its_own_records)
     BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 1290, 1299).size(), 10U);
     BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 10U);
 
+    // Nor those after the window: the reading stops at its end.
+    before = db->RangeRecordsRead();
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 1000, 1004).size(), 5U);
+    BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 5U);
+
     before = db->RangeRecordsRead();
     BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OISK", "ISK", 5000, 5001).size(), 2U);
     BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 2U);
@@ -444,6 +449,25 @@ BOOST_AUTO_TEST_CASE(an_older_database_gets_its_index_when_opened)
 
     db->EnsureRangeIndex(); // a second time changes nothing
     BOOST_CHECK(db->GetStateHash() == with_index);
+}
+
+// Pruning old measurements takes their index keys with them.
+BOOST_AUTO_TEST_CASE(pruning_old_measurements_leaves_no_index_behind)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    for (int i = 0; i < 5; ++i) {
+        const auto w{RangeWater(i + 1, "USD", 100 + i)};
+        BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+        const auto e{RangeRate(i + 1, "OUSD", "USD", 100 + i)};
+        BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    }
+    BOOST_REQUIRE(db->PruneOldMeasurements(/*cutoff_timestamp=*/103)); // the three oldest of each go
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 1000).size(), 2U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 0, 1000).size(), 2U);
+    BOOST_REQUIRE(db->PruneOldMeasurements(/*cutoff_timestamp=*/1000));
+    BOOST_CHECK_EQUAL(db->GetWaterPriceCount(), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
