@@ -29,6 +29,8 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <uint256.h>
+#include <util/transaction_identifier.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -232,6 +234,66 @@ BOOST_AUTO_TEST_CASE(a_currency_without_fiat_is_judged_on_water_at_one)
     BOOST_CHECK(!g_currency_lifecycle_manager.ValidateOOnlyStability(currency, 1.00, 1.005));
 
     g_currency_lifecycle_manager.ClearAllData();
+}
+
+// The volume that sizes a mint counts a coin once per block. (Two-model
+// review, 13 December 2026: the volume was the sum of every output of every
+// transaction, so the same coins sent to oneself through a chain of
+// transactions in one block were counted once per hop, and the mint with them.)
+namespace {
+/** A transaction spending `prevout` and paying the given values. */
+CTransactionRef Spend(const COutPoint& prevout, const std::vector<CAmount>& values)
+{
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(prevout);
+    for (const CAmount value : values) mtx.vout.emplace_back(value, CScript{} << OP_TRUE);
+    return MakeTransactionRef(std::move(mtx));
+}
+const COutPoint OUTSIDE{Txid::FromUint256(uint256{7}), 0}; // a coin of an earlier block
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_coin_moved_several_times_in_a_block_counts_once)
+{
+    OConsensus::StabilizationMining probe;
+
+    // One payment of 1,000,000 units.
+    CBlock once;
+    once.vtx.push_back(Spend(OUTSIDE, {1'000'000}));
+    const CAmount volume{probe.GetTransactionVolumeInCurrency("OUSD", once)};
+    BOOST_REQUIRE(volume > 0);
+
+    // The same coins sent on three more times in the same block.
+    CBlock chain;
+    chain.vtx.push_back(Spend(OUTSIDE, {1'000'000}));
+    for (int hop = 0; hop < 3; ++hop) {
+        chain.vtx.push_back(Spend(COutPoint{chain.vtx.back()->GetHash(), 0}, {1'000'000}));
+    }
+    BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", chain), volume);
+
+    // The order of the transactions in the block does not matter.
+    CBlock reversed;
+    reversed.vtx.assign(chain.vtx.rbegin(), chain.vtx.rend());
+    BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", reversed), volume);
+
+    // Only the output that is spent in the block is left out: 600,000 and
+    // 400,000 are paid, the 600,000 are sent on as 500,000 (100,000 of fees).
+    // What remains at the end of the block is 400,000 + 500,000.
+    CBlock part;
+    part.vtx.push_back(Spend(OUTSIDE, {600'000, 400'000}));
+    part.vtx.push_back(Spend(COutPoint{part.vtx[0]->GetHash(), 0}, {500'000}));
+    CBlock same;
+    same.vtx.push_back(Spend(OUTSIDE, {900'000}));
+    BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", part), probe.GetTransactionVolumeInCurrency("OUSD", same));
+
+    // Two separate payments are still two payments.
+    CBlock two;
+    two.vtx.push_back(Spend(OUTSIDE, {1'000'000}));
+    two.vtx.push_back(Spend(COutPoint{Txid::FromUint256(uint256{8}), 0}, {1'000'000}));
+    BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", two), 2 * volume);
+
+    // And the mint follows: the chain mints what the single payment mints.
+    BOOST_REQUIRE(!OConsensus::g_brightid_db);
+    BOOST_CHECK_EQUAL(Mint(1.50, 0.75, chain), Mint(1.50, 0.75, once));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
