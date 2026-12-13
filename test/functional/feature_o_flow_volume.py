@@ -11,10 +11,12 @@ O_FLOW_PAYMENTS (default 600) and O_FLOW_OTX (default 60).
 This is a correctness test under volume. The durations it prints depend on the
 machine and are not a performance figure.
 """
+import json
 import os
 import time
 from decimal import Decimal
 
+from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
 from o_flow import NO_DOC_CHECK, Flow, expect, o_state, same_on_all, sign_o_tx
 
@@ -26,7 +28,10 @@ class OFlowVolume(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 3
         self.setup_clean_chain = True
-        self.extra_args = [NO_DOC_CHECK] * self.num_nodes
+        # The invited user must be a verified user: the test is the identity provider of its network.
+        self.provider = o_identity_provider.TestProvider.generate("testnet-operator") if o_identity_provider.available() else None
+        provider_args = [self.provider.node_option()] if self.provider else []
+        self.extra_args = [NO_DOC_CHECK + provider_args] * self.num_nodes
         self.rpc_timeout = 240
 
     def skip_test_if_missing_module(self):
@@ -76,6 +81,14 @@ class OFlowVolume(BitcoinTestFramework):
         def o_transactions():
             pubkey = w[1].getaddressinfo(w[1].getnewaddress("", "legacy"))["pubkey"]
             address = w[0].getnewaddress()
+            expect(self.provider is not None,
+                   "this python cannot sign as an identity provider (package 'cryptography' 45 or later needed)")
+            data = json.dumps({"method": "test network operator"})
+            signed_at = int(time.time())
+            approval = self.provider.approve("user-0001", "USA", "OUSD", data, signed_at, 0, pubkey)
+            verification = w[1].submituserverificationtx("user-0001", self.provider.provider_id, "USA", "OUSD", data,
+                                                         approval, 0, pubkey, str(signed_at))
+            self.generateblock(n[0], address, [sign_o_tx(w[1], verification["tx_hex"])], sync_fun=self.sync_blocks)
             signed, relayed = [], None
             for i in range(O_TXS):
                 r = w[0].submitinvitetx(f"{i + 1:064x}", pubkey, "water_price", "USD", "1900000000")

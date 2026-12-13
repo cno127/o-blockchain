@@ -243,13 +243,13 @@ static RPCHelpMan getmeasurementstatistics()
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::NUM, "total_water_prices", "Total water price measurements"},
-                {RPCResult::Type::NUM, "total_exchange_rates", "Total exchange rate measurements"},
-                {RPCResult::Type::NUM, "total_invites", "Total invitations sent"},
-                {RPCResult::Type::NUM, "total_urls", "Total validated URLs"},
-                {RPCResult::Type::NUM, "invites_sent", "Historical invites sent"},
-                {RPCResult::Type::NUM, "measurements_received", "Historical measurements received"},
-                {RPCResult::Type::NUM, "validations", "Total validations"},
+                {RPCResult::Type::NUM, "total_water_prices", "Water price measurements stored"},
+                {RPCResult::Type::NUM, "total_exchange_rates", "Exchange rate measurements stored"},
+                {RPCResult::Type::NUM, "total_invites", "Invitations stored"},
+                {RPCResult::Type::NUM, "total_urls", "Validated URLs (this node's memory only)"},
+                {RPCResult::Type::NUM, "invites_sent", "Invitations made by this node's commands since it started (memory only)"},
+                {RPCResult::Type::NUM, "measurements_received", "Measurements stored (water prices + exchange rates)"},
+                {RPCResult::Type::NUM, "validations", "Validations counted by this node's commands since it started (memory only)"},
                 {RPCResult::Type::NUM, "conversion_rate_water", "Water price conversion rate"},
                 {RPCResult::Type::NUM, "conversion_rate_exchange", "Exchange rate conversion rate"},
             }

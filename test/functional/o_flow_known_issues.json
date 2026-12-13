@@ -1,6 +1,4 @@
 {
  "RPC-01": "found 2026-12-11, not filed: 7 commands are written in src/rpc but never registered (registeruser, getuserstatus, listverifiedusers, getuserstats, submitendorsement, doescountryrequirekyc, getallowedverificationmethods)",
- "VOL-06": "feature_o_flow_volume verifies no user (no test identity provider is given to its nodes), so its invitation is refused: the invited user is not a verified user",
- "ID-03": "found 2026-12-12 with the first real provider approval: a user verification carries a 2,490-byte hybrid signature and its data output is larger than the default relay limit (-datacarriersize), so a node with default settings does not relay it; it is valid in a block (src/test/o_relay_size_tests.cpp, case a_hybrid_provider_approval_does_not_fit_this_default)",
- "WP-06": "found 2026-12-12 once a measurement was accepted: 'getmeasurementstatistics' reads counters kept in memory that block processing never raises, so it answers 0 water prices while the measurement is stored and averaged (WP-07)"
+ "ID-03": "found 2026-12-12 with the first real provider approval: a user verification carries a 2,490-byte hybrid signature and its data output is larger than the default relay limit (-datacarriersize), so a node with default settings does not relay it; it is valid in a block (src/test/o_relay_size_tests.cpp, case a_hybrid_provider_approval_does_not_fit_this_default)"
 }

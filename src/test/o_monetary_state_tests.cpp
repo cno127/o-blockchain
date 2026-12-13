@@ -394,4 +394,31 @@ BOOST_AUTO_TEST_CASE(one_scale_for_every_way_in_and_every_average)
     SetMockTime(0);
 }
 
+// The statistics a node reports are counts of what it has stored, so that two
+// nodes holding the same chain give the same answer, also after a restart.
+// (They were counters kept in memory that block processing never raised: a
+// node answered 0 water prices while holding and averaging them.)
+BOOST_AUTO_TEST_CASE(statistics_count_what_is_stored)
+{
+    using OMeasurement::g_measurement_system;
+    auto stats{g_measurement_system.GetMeasurementStatistics()};
+    BOOST_CHECK_EQUAL(stats["total_water_prices"], 0);
+    BOOST_CHECK_EQUAL(stats["total_exchange_rates"], 0);
+    BOOST_CHECK_EQUAL(stats["total_invites"], 0);
+    BOOST_CHECK_EQUAL(stats["measurements_received"], 0);
+
+    AddFromTransactions(1'500'000, 1'500'000, TipTime() - 10); // five water prices, five rates
+    OMeasurement::MeasurementInvite invite;
+    invite.invite_id = uint256{m_next_id++};
+    invite.expires_at = TipTime() + 3600;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+
+    stats = g_measurement_system.GetMeasurementStatistics();
+    BOOST_CHECK_EQUAL(stats["total_water_prices"], 5);
+    BOOST_CHECK_EQUAL(stats["total_exchange_rates"], 5);
+    BOOST_CHECK_EQUAL(stats["total_invites"], 1);
+    BOOST_CHECK_EQUAL(stats["measurements_received"], 10);
+    BOOST_CHECK_EQUAL(g_measurement_system.GetTotalMeasurementCount(), 10U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
