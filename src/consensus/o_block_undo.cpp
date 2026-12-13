@@ -20,6 +20,7 @@
 #include <cstring>
 #include <exception>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace OConsensus {
@@ -53,6 +54,15 @@ Mutex g_journal_mutex;
 bool g_journal_open GUARDED_BY(g_journal_mutex){false};
 uint256 g_journal_block GUARDED_BY(g_journal_mutex);
 std::vector<OUndoEntry> g_journal_entries GUARDED_BY(g_journal_mutex);
+int g_fail_store_countdown GUARDED_BY(g_journal_mutex){0};
+
+//! See OJournalFailStoreForTesting.
+void MaybeFailStoreForTesting() EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
+{
+    if (g_fail_store_countdown > 0 && --g_fail_store_countdown == 0) {
+        throw std::runtime_error("simulated failure to write the journal of an O block");
+    }
+}
 
 template <typename T>
 std::vector<unsigned char> ToBytes(const T& obj)
@@ -89,6 +99,7 @@ bool Known(uint8_t kind, const std::string& user_key, const uint256& id) EXCLUSI
 void Append(OUndoEntry&& entry) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
 {
     g_journal_entries.push_back(std::move(entry));
+    MaybeFailStoreForTesting();
     if (!g_brightid_db->WriteBlockJournal(g_journal_block, ToBytes(g_journal_entries))) {
         LogPrintf("O Block Undo: failed to store the journal of block %s\n", g_journal_block.GetHex());
     }
@@ -157,6 +168,7 @@ void OJournalBegin(const uint256& block_hash)
     if (!g_brightid_db) return;
     const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
     if (stored.has_value() && !FromBytes(*stored, g_journal_entries)) g_journal_entries.clear();
+    if (!stored.has_value()) MaybeFailStoreForTesting();
     // Every applied block has a journal, even an empty one: see OBlockStateApplied.
     if (!stored.has_value() && !g_brightid_db->WriteBlockJournal(block_hash, ToBytes(g_journal_entries))) {
         LogPrintf("O Block Undo: failed to store the journal of block %s\n", block_hash.GetHex());
@@ -174,6 +186,12 @@ void OJournalEnd()
     LOCK(g_journal_mutex);
     g_journal_open = false;
     g_journal_entries.clear();
+}
+
+void OJournalFailStoreForTesting(int nth)
+{
+    LOCK(g_journal_mutex);
+    g_fail_store_countdown = nth;
 }
 
 void OJournalUser(const std::string& user_key)

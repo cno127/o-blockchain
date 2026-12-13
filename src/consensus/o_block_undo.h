@@ -54,6 +54,10 @@ bool UndoOBlockState(const uint256& block_hash);
 void OJournalBegin(const uint256& block_hash);
 void OJournalEnd();
 
+/** Test equipment: make the n-th store of a journal from now fail the way the
+ *  database does when it cannot write (it throws). 0 turns it off. */
+void OJournalFailStoreForTesting(int nth);
+
 /** Note the current value of a record, to be called before writing it. */
 void OJournalUser(const std::string& user_key);
 void OJournalWaterPrice(const uint256& measurement_id);
