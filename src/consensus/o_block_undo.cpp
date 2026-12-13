@@ -20,6 +20,7 @@
 #include <cstring>
 #include <exception>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace OConsensus {
@@ -53,6 +54,15 @@ Mutex g_journal_mutex;
 bool g_journal_open GUARDED_BY(g_journal_mutex){false};
 uint256 g_journal_block GUARDED_BY(g_journal_mutex);
 std::vector<OUndoEntry> g_journal_entries GUARDED_BY(g_journal_mutex);
+int g_fail_store_countdown GUARDED_BY(g_journal_mutex){0};
+
+//! See OJournalFailStoreForTesting.
+void MaybeFailStoreForTesting() EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
+{
+    if (g_fail_store_countdown > 0 && --g_fail_store_countdown == 0) {
+        throw std::runtime_error("simulated failure to write the journal of an O block");
+    }
+}
 
 template <typename T>
 std::vector<unsigned char> ToBytes(const T& obj)
@@ -89,55 +99,60 @@ bool Known(uint8_t kind, const std::string& user_key, const uint256& id) EXCLUSI
 void Append(OUndoEntry&& entry) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
 {
     g_journal_entries.push_back(std::move(entry));
+    MaybeFailStoreForTesting();
+    // The record is written by the caller right after this: without its
+    // journal entry it could never be put back, so it must not be written.
     if (!g_brightid_db->WriteBlockJournal(g_journal_block, ToBytes(g_journal_entries))) {
-        LogPrintf("O Block Undo: failed to store the journal of block %s\n", g_journal_block.GetHex());
+        throw std::runtime_error("failed to store the journal of block " + g_journal_block.GetHex());
     }
 }
 
+//! With apply = false nothing is written: the answer is whether the entry CAN be put back.
 template <typename Record, typename WriteFn, typename EraseFn>
-bool Restore(const OUndoEntry& entry, WriteFn write, EraseFn erase)
+bool Restore(const OUndoEntry& entry, bool apply, WriteFn write, EraseFn erase)
 {
-    if (!entry.had_previous) return erase();
+    if (!entry.had_previous) return apply ? erase() : true;
     Record record;
     if (!FromBytes(entry.previous, record)) return false;
-    return write(record);
+    return apply ? write(record) : true;
 }
 
-bool UndoEntry(const OUndoEntry& entry)
+//! Put one record back (apply = true), or only check that it can be (apply = false).
+bool UndoEntry(const OUndoEntry& entry, bool apply)
 {
     switch (entry.kind) {
     case UNDO_USER: {
         // The link is stored in both directions: remove the one the block
         // wrote before putting the earlier one back.
-        g_brightid_db->UnlinkAddresses(entry.user_key);
+        if (apply) g_brightid_db->UnlinkAddresses(entry.user_key);
         const bool ok = Restore<VerifiedUser>(
-            entry,
+            entry, apply,
             [&](const VerifiedUser& user) { return g_brightid_db->WriteUser(entry.user_key, user); },
             [&] { return g_brightid_db->EraseUser(entry.user_key); });
-        if (ok && entry.had_link) return g_brightid_db->LinkAddresses(entry.user_key, entry.previous_link);
+        if (ok && entry.had_link && apply) return g_brightid_db->LinkAddresses(entry.user_key, entry.previous_link);
         return ok;
     }
     case UNDO_WATER_PRICE:
         if (!OMeasurement::g_measurement_db) return false;
         return Restore<OMeasurement::WaterPriceMeasurement>(
-            entry,
+            entry, apply,
             [&](const OMeasurement::WaterPriceMeasurement& m) { return OMeasurement::g_measurement_db->WriteWaterPrice(entry.id, m); },
             [&] { return OMeasurement::g_measurement_db->EraseWaterPrice(entry.id); });
     case UNDO_EXCHANGE_RATE:
         if (!OMeasurement::g_measurement_db) return false;
         return Restore<OMeasurement::ExchangeRateMeasurement>(
-            entry,
+            entry, apply,
             [&](const OMeasurement::ExchangeRateMeasurement& m) { return OMeasurement::g_measurement_db->WriteExchangeRate(entry.id, m); },
             [&] { return OMeasurement::g_measurement_db->EraseExchangeRate(entry.id); });
     case UNDO_INVITE:
         if (!OMeasurement::g_measurement_db) return false;
         return Restore<OMeasurement::MeasurementInvite>(
-            entry,
+            entry, apply,
             [&](const OMeasurement::MeasurementInvite& invite) { return OMeasurement::g_measurement_db->WriteInvite(entry.id, invite); },
             [&] { return OMeasurement::g_measurement_db->EraseInvite(entry.id); });
     case UNDO_CURRENCY_STATUS:
         return Restore<CurrencyStabilityInfo>(
-            entry,
+            entry, apply,
             [&](const CurrencyStabilityInfo& info) { return g_stabilization_mining.RestoreStabilityStatus(entry.user_key, info); },
             [&] { return g_stabilization_mining.RestoreStabilityStatus(entry.user_key, std::nullopt); });
     default:
@@ -157,9 +172,10 @@ void OJournalBegin(const uint256& block_hash)
     if (!g_brightid_db) return;
     const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
     if (stored.has_value() && !FromBytes(*stored, g_journal_entries)) g_journal_entries.clear();
+    if (!stored.has_value()) MaybeFailStoreForTesting();
     // Every applied block has a journal, even an empty one: see OBlockStateApplied.
     if (!stored.has_value() && !g_brightid_db->WriteBlockJournal(block_hash, ToBytes(g_journal_entries))) {
-        LogPrintf("O Block Undo: failed to store the journal of block %s\n", block_hash.GetHex());
+        throw std::runtime_error("failed to store the journal of block " + block_hash.GetHex());
     }
 }
 
@@ -174,6 +190,12 @@ void OJournalEnd()
     LOCK(g_journal_mutex);
     g_journal_open = false;
     g_journal_entries.clear();
+}
+
+void OJournalFailStoreForTesting(int nth)
+{
+    LOCK(g_journal_mutex);
+    g_fail_store_countdown = nth;
 }
 
 void OJournalUser(const std::string& user_key)
@@ -253,36 +275,69 @@ void OJournalCurrencyStatus(const std::string& currency)
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
 {
     if (!pindex) return false;
-    // History of the block's stabilization payments: kept here, once, for a
-    // block that joined the chain, from the state the block was checked against
-    // (before its own measurements change it) and dated with the block's time.
-    g_stabilization_mining.RecordBlockStabilization(pindex->GetBlockHash(), block, pindex->nHeight, pindex->GetBlockTime());
-    OJournalBegin(pindex->GetBlockHash());
-    const bool processed{ProcessOTransactions(block, pindex)};
-    // Issue #5: the stability state changes here and nowhere else. It is
-    // recomputed from the measurements stored once this block's own are in,
-    // over the window that ends at the block's time, so that every node, and
-    // the same node replaying the block later, computes it from the same data.
-    OMeasurement::g_measurement_system.RecalculateCurrencyStabilityAt(pindex->nHeight, pindex->GetBlockTime());
-    OJournalEnd();
-    return processed;
+    const uint256 block_hash{pindex->GetBlockHash()};
+    try {
+        // History of the block's stabilization payments: kept here, once, for a
+        // block that joined the chain, from the state the block was checked against
+        // (before its own measurements change it) and dated with the block's time.
+        g_stabilization_mining.RecordBlockStabilization(block_hash, block, pindex->nHeight, pindex->GetBlockTime());
+        OJournalBegin(block_hash);
+        // A transaction the O rules do not accept is skipped: that is not a failure.
+        ProcessOTransactions(block, pindex);
+        // Issue #5: the stability state changes here and nowhere else. It is
+        // recomputed from the measurements stored once this block's own are in,
+        // over the window that ends at the block's time, so that every node, and
+        // the same node replaying the block later, computes it from the same data.
+        OMeasurement::g_measurement_system.RecalculateCurrencyStabilityAt(pindex->nHeight, pindex->GetBlockTime());
+        OJournalEnd();
+        return true;
+    } catch (const std::exception& e) {
+        // A database that cannot write throws. Whatever this block already
+        // wrote is in its journal: put it back, so that the databases are
+        // those of the block before, and tell the caller.
+        LogError("O Block Undo: the O state of block %s could not be stored (%s); putting back what was written\n", block_hash.GetHex(), e.what());
+        OJournalEnd();
+        if (!UndoOBlockState(block_hash)) {
+            LogError("O Block Undo: what block %s wrote could not be put back; its journal is kept\n", block_hash.GetHex());
+        }
+        return false;
+    }
 }
 
 bool UndoOBlockState(const uint256& block_hash)
 {
     LOCK(g_journal_mutex);
+    std::vector<OUndoEntry> entries;
+    if (g_brightid_db) {
+        const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
+        if (stored.has_value()) {
+            // First pass, nothing written: can every record be put back? An
+            // undo that stops half way leaves a state that never existed.
+            bool possible{FromBytes(*stored, entries)};
+            for (auto it = entries.begin(); possible && it != entries.end(); ++it) {
+                possible = UndoEntry(*it, /*apply=*/false);
+            }
+            if (!possible) {
+                LogError("O Block Undo: the journal of block %s cannot be replayed; nothing was changed\n", block_hash.GetHex());
+                return false;
+            }
+        }
+    }
     g_stabilization_mining.ForgetBlockStabilization(block_hash);
     if (!g_brightid_db) return true;
-    const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
-    if (!stored.has_value()) return true;
-    std::vector<OUndoEntry> entries;
-    if (!FromBytes(*stored, entries)) return false;
+    if (!g_brightid_db->ReadBlockJournal(block_hash).has_value()) return true;
     bool ok{true};
-    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-        if (!UndoEntry(*it)) ok = false;
+    try {
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+            if (!UndoEntry(*it, /*apply=*/true)) ok = false;
+        }
+        // Keep the journal if something could not be put back: the undo can be run again.
+        if (ok) ok = g_brightid_db->EraseBlockJournal(block_hash);
+    } catch (const std::exception& e) {
+        // The database could not write. The journal is kept.
+        LogError("O Block Undo: block %s: %s\n", block_hash.GetHex(), e.what());
+        ok = false;
     }
-    // Keep the journal if something could not be put back: the undo can be run again.
-    if (ok) ok = g_brightid_db->EraseBlockJournal(block_hash);
     LogPrintf("O Block Undo: block %s, %d journal entries, %s\n", block_hash.GetHex(), static_cast<int>(entries.size()), ok ? "undone" : "NOT fully undone");
     return ok;
 }

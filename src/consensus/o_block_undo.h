@@ -32,6 +32,11 @@ namespace OConsensus {
  *  the node's clock), under the same journal: removing the block puts the
  *  earlier state back. */
 bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex);
+/*  The answer is about STORAGE only. A transaction the O rules do not accept
+ *  is skipped and the answer stays true. False means the databases could not
+ *  be written: what the block had already written was put back from its
+ *  journal, and the caller must not connect the block (ConnectTip stops the
+ *  node). Called before the block's coins reach the chain state. */
 
 /** Has this node already applied this block (it has a journal)? A journal is
  *  written for every block that joins the chain, even when the block writes no
@@ -46,6 +51,10 @@ bool OBlockStateApplied(const uint256& block_hash);
 /** Put back the records the block wrote, from its journal. A block without a
  *  journal (connected before journals existed) is left alone. Returns false if a record could not be put back. */
 bool UndoOBlockState(const uint256& block_hash);
+/*  All or nothing as far as it can be known beforehand: the journal and every
+ *  earlier value in it are read first, and if one cannot be (or a database is
+ *  missing) nothing is changed. The journal is kept whenever the answer is
+ *  false. The caller must then keep the block (DisconnectTip stops the node). */
 
 /** Open / close the journal of a block. Between the two, the OJournal*
  *  functions record; outside, they do nothing. Opening a block that already
@@ -53,6 +62,10 @@ bool UndoOBlockState(const uint256& block_hash);
  *  keeps the values noted the first time. */
 void OJournalBegin(const uint256& block_hash);
 void OJournalEnd();
+
+/** Test equipment: make the n-th store of a journal from now fail the way the
+ *  database does when it cannot write (it throws). 0 turns it off. */
+void OJournalFailStoreForTesting(int nth);
 
 /** Note the current value of a record, to be called before writing it. */
 void OJournalUser(const std::string& user_key);
