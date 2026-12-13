@@ -98,7 +98,10 @@ void AddRate(CMeasurementDB& db, int n, int64_t when)
 }
 
 //! An invitation as a block stored it, dated `when`.
-void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = MeasurementType::WATER_PRICE, const std::string& currency = "USD")
+//! Not open unless asked: it has served, so that a case about the share measured is not also one about
+//! the invitations still out.
+void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = MeasurementType::WATER_PRICE, const std::string& currency = "USD",
+               bool open = false)
 {
     MeasurementInvite invite;
     invite.invite_id = Id("invite" + currency + std::to_string(static_cast<int>(type)), n);
@@ -107,6 +110,7 @@ void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = M
     invite.currency_code = currency;
     invite.created_at = when;
     invite.expires_at = when + 72 * HOUR;
+    invite.is_used = !open;
     BOOST_REQUIRE(db.WriteInvite(invite.invite_id, invite));
 }
 
@@ -482,6 +486,47 @@ BOOST_AUTO_TEST_CASE(the_measured_share_of_answers_sizes_the_sends)
     for (int n = 1; n <= 190; ++n) AddRate(measurements, n, NOW - HOUR);
     BOOST_CHECK_EQUAL(Count(Invitations(), 0x03, "USD"), 16);
     BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
+}
+
+// The invitations already out and still answerable are subtracted from what a
+// draw asks for (decided 13 December 2026). Open: it has not served, and it
+// was made in the last 72 hours, the longest time to answer.
+//
+// Before: while measurements were missing, each block asked again for the whole gap.
+BOOST_AUTO_TEST_CASE(the_invitations_still_open_are_subtracted)
+{
+    const auto water{MeasurementType::WATER_PRICE};
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    // 190 water prices in the day, 10 missing: 20 invitations at one answer for two.
+    for (int n = 1; n <= 190; ++n) AddWater(measurements, n, NOW - HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 20);
+    // 15 are out, made 30 hours ago (older than the day over which the share is measured): 5 to send.
+    for (int n = 1; n <= 15; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    const int sent{Count(Invitations(), 0x02, "USD")};
+    BOOST_CHECK_MESSAGE(sent == 5, "20 invitations wanted and 15 still open: " << sent << " sent, not 5");
+
+    // Not subtracted: the ones that have served, those of the other kind, those of another currency.
+    for (int n = 100; n < 130; ++n) AddInvite(measurements, n, NOW - 30 * HOUR);
+    for (int n = 1; n <= 10; ++n) {
+        AddInvite(measurements, n, NOW - 30 * HOUR, MeasurementType::EXCHANGE_RATE, "USD", /*open=*/true);
+        AddInvite(measurements, n, NOW - 30 * HOUR, water, "MXN", /*open=*/true);
+    }
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 5);
+    // The 72nd hour is the last: one made 72 hours ago is still out, one made a second earlier is not.
+    AddInvite(measurements, 200, NOW - 72 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 4);
+    AddInvite(measurements, 201, NOW - 72 * HOUR - 1, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 4);
+    // One of them serves: it is no longer out.
+    BOOST_REQUIRE(measurements.MarkInviteUsed(Id("inviteUSD0", 1)));
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 5);
+    // As many out as wanted, or more: nothing is sent.
+    for (int n = 300; n < 305; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 0);
+    for (int n = 305; n < 330; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 0);
+    // The exchange rate draw has its own: nothing stored, 400 wanted, 10 out, and the draw's 50 at most.
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x03, "USD"), 50);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

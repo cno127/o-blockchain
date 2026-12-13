@@ -24,6 +24,7 @@
 #include <consensus/stabilization_consensus.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/validation.h>
+#include <hash.h>
 #include <key.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
@@ -865,6 +866,46 @@ BOOST_AUTO_TEST_CASE(a_measurement_in_a_reward_transaction_is_not_counted)
     SetMockTime(t0 + 600);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
     BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+}
+
+// The invitations already out are subtracted from what a block sends (decided
+// 13 December 2026). Nothing is measured: 200 measurements missing, 400
+// invitations wanted at one answer for two.
+BOOST_AUTO_TEST_CASE(a_block_invites_nobody_when_the_invitations_out_cover_what_is_missing)
+{
+    const int64_t tip{TipTime()};
+    const auto out{[&](int n) {
+        OMeasurement::MeasurementInvite invite;
+        invite.invite_id = (HashWriter{} << std::string{"an invitation out"} << n).GetSHA256();
+        invite.invited_user = m_user;
+        invite.type = OMeasurement::MeasurementType::WATER_PRICE;
+        invite.currency_code = "USD";
+        invite.created_at = tip - 30 * HOUR; // still answerable, and older than the day over which the share is measured
+        invite.expires_at = invite.created_at + 72 * HOUR;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+        return invite.invite_id;
+    }};
+    const auto water_invitations{[&](const CBlock& block) {
+        int count{0};
+        for (const auto& invitation : CoinbaseInvitations(block)) count += invitation.measurement_type == 0x02;
+        return count;
+    }};
+    SetMockTime(tip + 600);
+    // 399 water price invitations are out for the dollar: one is still wanted.
+    uint256 last;
+    for (int n = 1; n <= 399; ++n) last = out(n);
+    BOOST_CHECK_EQUAL(water_invitations(*NewBlock({}, tip + 600)), 1);
+    // 400 are out: no water price invitation; the exchange rate has none out and is still asked.
+    out(400);
+    const auto block{NewBlock({}, tip + 600)};
+    BOOST_CHECK_MESSAGE(water_invitations(*block) == 0, "400 invitations wanted and 400 out: the block still carries a water price invitation");
+    BOOST_CHECK_EQUAL(CoinbaseInvitations(*block).size(), 1U);
+    // One of them serves: one is wanted again.
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->MarkInviteUsed(last));
+    BOOST_CHECK_EQUAL(water_invitations(*NewBlock({}, tip + 600)), 1);
+    // Every node agrees: the block built with 400 out is refused now that 399 are, the one built now is accepted.
+    BOOST_CHECK_MESSAGE(!Submit(block), "a block without the invitation that is wanted was accepted");
+    BOOST_CHECK(Submit(NewBlock({}, tip + 600)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
