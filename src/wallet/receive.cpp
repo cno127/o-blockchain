@@ -38,11 +38,14 @@ CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const ismine
 
 CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminefilter& filter)
 {
+    // O Blockchain: a mint share above MAX_MONEY is paid as several outputs of
+    // the reward transaction to the same recipient (consensus/amount.h).
+    const CAmount limit{tx.IsCoinBase() ? MAX_REWARD_TX_TOTAL : MAX_MONEY};
     CAmount nCredit = 0;
     for (const CTxOut& txout : tx.vout)
     {
         nCredit += OutputGetCredit(wallet, txout, filter);
-        if (!MoneyRange(nCredit))
+        if (nCredit < 0 || nCredit > limit)
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nCredit;
@@ -86,11 +89,12 @@ CAmount OutputGetChange(const CWallet& wallet, const CTxOut& txout)
 CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx)
 {
     LOCK(wallet.cs_wallet);
+    const CAmount limit{tx.IsCoinBase() ? MAX_REWARD_TX_TOTAL : MAX_MONEY}; // O Blockchain: see TxGetCredit
     CAmount nChange = 0;
     for (const CTxOut& txout : tx.vout)
     {
         nChange += OutputGetChange(wallet, txout);
-        if (!MoneyRange(nChange))
+        if (nChange < 0 || nChange > limit)
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nChange;
@@ -172,13 +176,14 @@ CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, 
     }
 
     bool allow_used_addresses = (filter & ISMINE_USED) || !wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    const CAmount limit{wtx.IsCoinBase() ? MAX_REWARD_TX_TOTAL : MAX_MONEY}; // O Blockchain: see TxGetCredit
     CAmount nCredit = 0;
     Txid hashTx = wtx.GetHash();
     for (unsigned int i = 0; i < wtx.tx->vout.size(); i++) {
         const CTxOut& txout = wtx.tx->vout[i];
         if (!wallet.IsSpent(COutPoint(hashTx, i)) && (allow_used_addresses || !wallet.IsSpentKey(txout.scriptPubKey))) {
             nCredit += OutputGetCredit(wallet, txout, filter);
-            if (!MoneyRange(nCredit))
+            if (nCredit < 0 || nCredit > limit)
                 throw std::runtime_error(std::string(__func__) + " : value out of range");
         }
     }

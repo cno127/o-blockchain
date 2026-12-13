@@ -35,6 +35,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -307,6 +308,22 @@ BOOST_AUTO_TEST_CASE(a_coin_moved_several_times_in_a_block_counts_once)
     // And the mint follows: the chain mints what the single payment mints.
     BOOST_REQUIRE(!OConsensus::g_brightid_db);
     BOOST_CHECK_EQUAL(Mint(1.50, 0.75, chain), Mint(1.50, 0.75, once));
+}
+
+// The formula has no ceiling of its own (decided 13 December 2026: no limit).
+// It stops at what a 64-bit amount leaves room for in a block, 90 quadrillion
+// O, instead of giving an undefined result past the range of the number.
+BOOST_AUTO_TEST_CASE(the_formula_stops_only_at_the_number_format)
+{
+    const CAmount ceiling{9'000'000'000'000'000'000};
+    // Far above 21 trillion O (2,100,000,000,000,000 units), and paid.
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(1'000'000'000'000'000'000, 3.0), 3'000'000'000'000'000'000);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(4'500'000'000'000'000'000, 2.0), ceiling);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(1'000'000'000, 1e300), ceiling);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(std::numeric_limits<CAmount>::max(), 2.0), ceiling);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(1'000'000'000, std::numeric_limits<double>::infinity()), ceiling);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(1'000'000'000, std::numeric_limits<double>::quiet_NaN()), 0);
+    BOOST_CHECK_EQUAL(OConsensus::MintForGap(1'000'000'000, 0.5), 500'000'000);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

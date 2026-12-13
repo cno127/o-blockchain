@@ -26,4 +26,21 @@ static constexpr CAmount COIN = 100000000;
 static constexpr CAmount MAX_MONEY = 21000000 * COIN;
 inline bool MoneyRange(const CAmount& nValue) { return (nValue >= 0 && nValue <= MAX_MONEY); }
 
+/** O Blockchain. The amount of a stabilization mint has no limit (decided 13
+ *  December 2026). What remains is the number format: an amount is a 64-bit
+ *  number, at most about 9.22 x 10^18 units (92 quadrillion O).
+ *
+ *  MAX_MONEY stays the limit of every single output and of the total of every
+ *  ordinary transaction. It cannot simply be raised: inherited arithmetic
+ *  relies on it (a fee is multiplied by 1,000 in a 64-bit number, fees of
+ *  several transactions are added). So every payment remains an ordinary,
+ *  spendable output.
+ *
+ *  The exception is the reward transaction of a block, which carries the
+ *  block's mint: its outputs may total MAX_REWARD_TX_TOTAL. A block's mint, all
+ *  currencies together, is at most MAX_BLOCK_MINT (90 quadrillion O), which
+ *  leaves room for the miner's own outputs under the 64-bit range. */
+static constexpr CAmount MAX_BLOCK_MINT = 9'000'000'000'000'000'000;
+static constexpr CAmount MAX_REWARD_TX_TOTAL = MAX_BLOCK_MINT + MAX_MONEY;
+
 #endif // BITCOIN_CONSENSUS_AMOUNT_H

@@ -30,11 +30,16 @@ inline constexpr double STABILITY_THRESHOLD = 0.05;
  *    coins = volume x gap,   gap = |theoretical - measured| / theoretical
  *
  *  The gap is a percentage of the theoretical rate. No other factor, no floor,
- *  no ceiling. Floating point here is issue #6. */
+ *  no ceiling of the rule's own (decided 13 December 2026: no limit). The
+ *  result stops at MAX_BLOCK_MINT, what the 64-bit number format leaves room
+ *  for in one block (consensus/amount.h): past the range of the number the
+ *  conversion would be undefined. Floating point here is issue #6. */
 inline CAmount MintForGap(CAmount volume, double relative_gap)
 {
     if (volume <= 0 || !(relative_gap > 0.0)) return 0;
-    return static_cast<CAmount>(static_cast<double>(volume) * relative_gap);
+    const double coins{static_cast<double>(volume) * relative_gap};
+    if (!(coins < static_cast<double>(MAX_BLOCK_MINT))) return MAX_BLOCK_MINT;
+    return static_cast<CAmount>(coins);
 }
 
 /** Shares of a mint: the whole of `total` and nothing else is paid.
