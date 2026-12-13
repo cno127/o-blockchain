@@ -10,11 +10,9 @@
 #include <rpc/server_util.h>
 #include <rpc/request.h>
 #include <rpc/util.h>
-#include <rpc/o_user_rpc.h>
 #include <rpc/o_measurement_rpc.h>
 #include <rpc/o_blockchain_tx_rpc.h>
 #include <rpc/o_currency_rpc.h>
-#include <validation/o_integration.h>
 #include <consensus/user_consensus.h>
 #include <consensus/geographic_access_control.h>
 #include <measurement/measurement_system.h>
