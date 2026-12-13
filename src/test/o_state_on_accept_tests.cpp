@@ -300,8 +300,11 @@ BOOST_AUTO_TEST_CASE(a_block_whose_o_state_cannot_be_undone_stays_and_the_node_s
     const auto journal{OConsensus::g_brightid_db->ReadBlockJournal(block->GetHash())};
     BOOST_REQUIRE(journal.has_value());
 
-    // 65,535 entries announced, none there.
-    BOOST_REQUIRE(OConsensus::g_brightid_db->WriteBlockJournal(block->GetHash(), std::vector<unsigned char>{0xfd, 0xff, 0xff}));
+    // The journal with its last byte missing: the entry is there, cut short.
+    std::vector<unsigned char> cut{*journal};
+    BOOST_REQUIRE(!cut.empty());
+    cut.pop_back();
+    BOOST_REQUIRE(OConsensus::g_brightid_db->WriteBlockJournal(block->GetHash(), cut));
     const auto with_block{StateHashes()};
     BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
 
