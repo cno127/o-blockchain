@@ -214,6 +214,26 @@ struct OBlockTimeSetup : public RegTestingSetup {
 
 } // namespace
 
+namespace {
+//! Transactions that each spend the change of the one before, so that several
+//! can follow each other in one block or over several blocks.
+struct SpendChain {
+    COutPoint coin;
+    CAmount value;
+    CMutableTransaction Carry(const CScript& message)
+    {
+        CMutableTransaction tx;
+        tx.vin.emplace_back(coin);
+        tx.vout.emplace_back(0, message);
+        value -= 10000;
+        tx.vout.emplace_back(value, CScript() << OP_TRUE);
+        coin = COutPoint{tx.GetHash(), 1};
+        return tx;
+    }
+};
+constexpr int64_t HOUR{60 * 60};
+} // namespace
+
 BOOST_FIXTURE_TEST_SUITE(o_block_time_tests, OBlockTimeSetup)
 
 // The same block, processed by a node whose clock is on time and by a node
@@ -516,6 +536,132 @@ BOOST_AUTO_TEST_CASE(a_bottle_that_is_not_a_liter_is_stored_per_liter)
     const auto average{OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidenceAt("USD", 7, block_time)};
     BOOST_REQUIRE(average.has_value());
     BOOST_CHECK_MESSAGE(std::abs(average->value - 1.5953505) < 1e-9, "the average is " + std::to_string(average->value));
+}
+
+// ---------------------------------------------------------------------------
+// An invitation serves once, and has a time to answer (decided 13 December
+// 2026: 24 hours for an online measurement, 72 hours for an offline one).
+//
+// Before: an invitation was never marked used, so one invitation carried any
+// number of measurements; and it lasted as long as whoever wrote it said.
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(an_invitation_serves_once)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    const uint256 invite_id{uint256{31}};
+    SetMockTime(t0);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(Invite(invite_id, m_user, t0, t0 + 3 * DAY).ToScript())}, t0)));
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->ReadInvite(invite_id).has_value());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used);
+
+    // Two measurements with the same invitation in one block: the first one counts.
+    auto first{Water(invite_id, m_user, t0 + 100)};
+    auto second{Water(invite_id, m_user, t0 + 101)};
+    second.price = 1'600'000;
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(first.ToScript()), chain.Carry(second.ToScript())}, t0 + 600)));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(first.GetHash()).has_value());
+    BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadWaterPrice(second.GetHash()).has_value(),
+                        "a second measurement in the same block was accepted with the same invitation");
+    BOOST_CHECK_MESSAGE(OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used, "the invitation is not marked used");
+    const auto used{StateHashes()};
+
+    // The block leaves the chain: the invitation can serve again. It comes back: used again.
+    DisconnectTip();
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(first.GetHash()).has_value());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used);
+    ReconnectTip();
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used);
+    BOOST_CHECK(StateHashes() == used);
+
+    // A later block: the invitation has served.
+    auto third{Water(invite_id, m_user, t0 + 700)};
+    third.price = 1'700'000;
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(third.ToScript())}, t0 + 1200)));
+    BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadWaterPrice(third.GetHash()).has_value(),
+                        "a measurement in a later block was accepted with an invitation that had served");
+    BOOST_CHECK(StateHashes() == used);
+}
+
+// The time to answer runs from the block that carries the invitation.
+BOOST_AUTO_TEST_CASE(an_online_answer_has_24_hours_and_an_offline_one_72)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    const auto offline{[](OTransactions::CWaterPriceMeasurementData data) {
+        data.proof_type = "gps_photo";
+        data.proof_data = "48.8566,2.3522,9f86d081884c7d65";
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }};
+    // Five invitations in one block, each written as lasting a month.
+    std::vector<CMutableTransaction> invites;
+    for (int n = 41; n <= 45; ++n) invites.push_back(chain.Carry(Invite(uint256{static_cast<uint8_t>(n)}, m_user, t0, t0 + 30 * DAY).ToScript()));
+    SetMockTime(t0);
+    BOOST_REQUIRE(Submit(NewBlock(invites, t0)));
+    const auto stored{[](const OTransactions::CWaterPriceMeasurementData& data) {
+        return OMeasurement::g_measurement_db->ReadWaterPrice(data.GetHash()).has_value();
+    }};
+
+    // Online (a link as proof): the 24th hour is the last.
+    const auto online_in_time{Water(uint256{41}, m_user, t0 + 23 * HOUR)};
+    SetMockTime(t0 + 24 * HOUR);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(online_in_time.ToScript())}, t0 + 24 * HOUR)));
+    BOOST_CHECK(stored(online_in_time));
+
+    // One second later an online answer is late; an offline one (a picture and a place) is not.
+    const auto online_late{Water(uint256{42}, m_user, t0 + 24 * HOUR)};
+    const auto offline_in_time{offline(Water(uint256{43}, m_user, t0 + 24 * HOUR))};
+    SetMockTime(t0 + 24 * HOUR + 1);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(online_late.ToScript()), chain.Carry(offline_in_time.ToScript())}, t0 + 24 * HOUR + 1)));
+    BOOST_CHECK_MESSAGE(!stored(online_late), "an online measurement was accepted more than 24 hours after its invitation");
+    BOOST_CHECK(stored(offline_in_time));
+
+    // Offline: the 72nd hour is the last.
+    const auto offline_last_second{offline(Water(uint256{44}, m_user, t0 + 71 * HOUR))};
+    SetMockTime(t0 + 72 * HOUR);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(offline_last_second.ToScript())}, t0 + 72 * HOUR)));
+    BOOST_CHECK(stored(offline_last_second));
+    const auto offline_late{offline(Water(uint256{45}, m_user, t0 + 72 * HOUR))};
+    SetMockTime(t0 + 72 * HOUR + 1);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(offline_late.ToScript())}, t0 + 72 * HOUR + 1)));
+    BOOST_CHECK_MESSAGE(!stored(offline_late), "an offline measurement was accepted more than 72 hours after its invitation");
+    // The invitation that was answered late online can still be answered offline, in time: it had not served.
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{42})->is_used);
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{45})->is_used);
+}
+
+// What an invitation record says of its own date comes from the block that
+// carries it, not from what its sender wrote.
+BOOST_AUTO_TEST_CASE(an_invitation_is_dated_by_its_block)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    auto claims_the_past{Invite(uint256{51}, m_user, /*created=*/t0 - 5 * DAY, /*expires=*/t0 + 30 * DAY)};
+    claims_the_past.block_height = 7;
+    auto claims_the_future{Invite(uint256{52}, m_user, /*created=*/t0 + 20 * DAY, /*expires=*/t0 + 30 * DAY)};
+    auto short_one{Invite(uint256{53}, m_user, /*created=*/t0, /*expires=*/t0 + HOUR)};
+    SetMockTime(t0);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(claims_the_past.ToScript()), chain.Carry(claims_the_future.ToScript()), chain.Carry(short_one.ToScript())}, t0)));
+    const int height{Height()};
+    for (const uint8_t id : {uint8_t{51}, uint8_t{52}}) {
+        const auto record{OMeasurement::g_measurement_db->ReadInvite(uint256{id})};
+        BOOST_REQUIRE(record.has_value());
+        BOOST_CHECK_MESSAGE(record->created_at == t0, "invitation " << int{id} << " is dated " << record->created_at - t0 << " seconds from its block");
+        BOOST_CHECK_EQUAL(record->block_height, height);
+        BOOST_CHECK_MESSAGE(record->expires_at == t0 + 72 * HOUR, "invitation " << int{id} << " ends " << (record->expires_at - t0) / HOUR << " hours after its block");
+    }
+    // An invitation may say less than the rule; it does not get more.
+    const auto record{OMeasurement::g_measurement_db->ReadInvite(uint256{53})};
+    BOOST_REQUIRE(record.has_value());
+    BOOST_CHECK_EQUAL(record->expires_at, t0 + HOUR);
+    const auto late{Water(uint256{53}, m_user, t0 + HOUR)};
+    SetMockTime(t0 + HOUR + 1);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(late.ToScript())}, t0 + HOUR + 1)));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(late.GetHash()).has_value());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
