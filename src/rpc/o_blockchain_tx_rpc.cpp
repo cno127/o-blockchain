@@ -649,8 +649,10 @@ static RPCHelpMan submitinvitetx()
     return RPCHelpMan{
         "submitinvitetx",
         "Create a MEASUREMENT_INVITE blockchain transaction.\n"
-        "This transaction will be validated and stored by all nodes.\n"
-        "NOTE: Usually called by system/miner automatically.\n",
+        "NOT ACCEPTED BY THE CHAIN since December 2026: nobody invites, every block carries the\n"
+        "invitations it draws in its reward transaction (read them with 'getblock <hash> 2').\n"
+        "The transaction this command builds can be mined; the invitation in it is not stored.\n"
+        "Kept so that the refusal can be tested.\n",
         {
             {"invite_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Unique invitation ID"},
             {"invited_user_pubkey", RPCArg::Type::STR, RPCArg::Optional::NO, "Public key of invited user"},

@@ -129,10 +129,11 @@ class OFlowVolume(BitcoinTestFramework):
             carried = sum(block_invitations(n[0], h) for h in range(1, n[0].getblockcount() + 1))
             flow.fact("invitations_carried_by_blocks", carried)
             expect(carried > 0, "no block carried an invitation for the verified user")
-            expect(stats["total_invites"] == O_TXS + carried,
-                   f"{O_TXS} invitations were sent by hand and {carried} carried by blocks, the nodes count {stats['total_invites']}")
+            expect(stats["total_invites"] == carried,
+                   f"{carried} invitations were carried by blocks and {O_TXS} sent by transactions, the nodes count {stats['total_invites']}")
             return stats
-        flow.check("VOL-06", "the nodes count every mined invitation", invites_counted, needs=["VOL-03"])
+        flow.check("VOL-06", "the nodes count the invitations the blocks drew and none of those sent by transactions",
+                   invites_counted, needs=["VOL-03"])
 
         def balances():
             total = sum(Decimal(str(x.getbalances()["mine"]["trusted"])) + Decimal(str(x.getbalances()["mine"]["immature"]))

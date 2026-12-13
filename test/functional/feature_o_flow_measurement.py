@@ -60,6 +60,20 @@ class OFlowMeasurement(BitcoinTestFramework):
         mining_address = wa.getnewaddress()
         validator_pubkey = wa.getaddressinfo(wa.getnewaddress("", "legacy"))["pubkey"]
 
+        drawn = {}
+
+        def drawn_id(name, kind):
+            """The identifier of an invitation a block drew for the measurer (kind 2: water price, 3: exchange
+            rate). A block is mined for it the first time a name is asked, and both nodes must read it alike."""
+            if name not in drawn:
+                self.generate(a, 1)
+                tip = a.getblockcount()
+                same_on_all([a, b], lambda n: block_invitation_list(n, tip))
+                mine = [i for i in block_invitation_list(a, tip) if i["user"] == measurer_pubkey and i["kind"] == kind]
+                expect(len(mine) == 1, f"block {tip} carries {len(mine)} invitations of kind {kind} for the measurer, not one")
+                drawn[name] = mine[0]["id"]
+            return drawn[name]
+
         def mine_quietly(wallet, tx_hex):
             """Put an O transaction in a block without making a numbered step of it."""
             self.generateblock(a, mining_address, [sign_o_tx(wallet, tx_hex)])
@@ -141,21 +155,24 @@ class OFlowMeasurement(BitcoinTestFramework):
             r = wa.submitinvitetx(invite_id, measurer_pubkey, "water_price", "USD", "1900000000")
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
-        flow.check("INV-01", "an invitation transaction is built", create_invite)
+        flow.check("INV-01", "an invitation transaction is built (the chain does not accept what it carries: INV-06, INV-07)", create_invite)
         carry("INV", "invitation", wa, a)
 
         def invite_counted():
+            # Nobody invites: the nodes count the invitations the blocks drew, and not the one a transaction carried.
             stats = same_on_all([a, b], lambda n: n.getmeasurementstatistics())
-            invites = same_on_all([a, b], lambda n: len(n.getactiveinvites()))
-            expect(stats["total_invites"] >= 1 or invites >= 1,
-                   f"no node counts the invitation (total_invites {stats['total_invites']}, active {invites})")
-            return f"total_invites {stats['total_invites']}, active {invites}"
-        flow.check("INV-06", "both nodes count the invitation", invite_counted, needs=["INV-04"])
+            carried = sum(len(block_invitation_list(a, h)) for h in range(1, a.getblockcount() + 1))
+            expect(carried > 0, "no block carried an invitation for the verified user")
+            expect(stats["total_invites"] == carried,
+                   f"the blocks carry {carried} invitations and one came by a transaction; the nodes count {stats['total_invites']}")
+            return f"total_invites {stats['total_invites']}, all carried by blocks"
+        flow.check("INV-06", "both nodes count the invitations the blocks drew, and not the one a transaction carried",
+                   invite_counted, needs=["INV-04"])
 
         # ---- water price -------------------------------------------------------------------------
         def create_water():
             # Signed with the key the measurer is verified with and was invited on.
-            r = wb.submitwaterpricetx("USD", "1500000", invite_id, "url", "https://example.org/water-1l", measurer_pubkey)
+            r = wb.submitwaterpricetx("USD", "1500000", drawn_id("water", 2), "url", "https://example.org/water-1l", measurer_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
             expect(r["measurer"] == measurer_pubkey, f"signed with another key: {r['measurer']}")
             return r
@@ -183,8 +200,7 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         def non_metric_bottle():
             # A bottle that is not a liter and not metric: 1.69 dollars for 33.8 US fluid ounces.
-            mine_quietly(wa, wa.submitinvitetx("c3" * 32, measurer_pubkey, "water_price", "USD", "1900000000")["tx_hex"])
-            r = wb.submitwaterpricetx("USD", "1690000", "c3" * 32, "url", "https://example.org/water-33.8-fl-oz",
+            r = wb.submitwaterpricetx("USD", "1690000", drawn_id("bottle", 2), "url", "https://example.org/water-33.8-fl-oz",
                                       measurer_pubkey, "33.8", "US fl oz")
             expect(r["container"] == "33.800 US fl oz", f"the container was read as {r['container']}")
             # Worked out here, apart from the node, from the definition of the US gallon:
@@ -216,7 +232,7 @@ class OFlowMeasurement(BitcoinTestFramework):
         def invitation_serves_once():
             # The invitation of WP-01 has carried its measurement: a second one with it is not counted.
             before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
-            r = wb.submitwaterpricetx("USD", "1550000", invite_id, "url", "https://example.org/water-again", measurer_pubkey)
+            r = wb.submitwaterpricetx("USD", "1550000", drawn_id("water", 2), "url", "https://example.org/water-again", measurer_pubkey)
             mine_quietly(wb, r["tx_hex"])
             after = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
             expect(after == before, f"a second measurement with the same invitation was counted ({before} -> {after})")
@@ -242,8 +258,7 @@ class OFlowMeasurement(BitcoinTestFramework):
         # ---- exchange rate -----------------------------------------------------------------------
         def create_rate():
             # An exchange rate needs an invitation of its own.
-            mine_quietly(wa, wa.submitinvitetx("b2" * 32, measurer_pubkey, "exchange_rate", "USD", "1900000000")["tx_hex"])
-            r = wb.submitexchangeratetx("OUSD", "USD", "1500000", "b2" * 32, "https://example.org/ousd-usd", measurer_pubkey)
+            r = wb.submitexchangeratetx("OUSD", "USD", "1500000", drawn_id("rate", 3), "https://example.org/ousd-usd", measurer_pubkey)
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
         flow.check("XR-01", "a measurer's wallet builds an exchange-rate transaction", create_rate)
@@ -270,6 +285,17 @@ class OFlowMeasurement(BitcoinTestFramework):
             expect(after == before, "a water price without an invitation was counted")
             return "not counted"
         flow.check("NEG-01", "a water price sent without an invitation is not counted", uninvited, needs=["WP-01"])
+
+        def invited_by_a_transaction():
+            # The invitation of INV-01 was carried by an ordinary transaction and mined: it invites nobody.
+            before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            r = wb.submitwaterpricetx("USD", "1520000", invite_id, "url", "https://example.org/water-tx-invite", measurer_pubkey)
+            mine_quietly(wb, r["tx_hex"])
+            after = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            expect(after == before, f"a water price sent with an invitation that came by a transaction was counted ({before} -> {after})")
+            return "not counted"
+        flow.check("INV-07", "a water price sent with an invitation that came by a transaction is not counted",
+                   invited_by_a_transaction, needs=["INV-04", "WP-01"])
 
         # ---- writes that bypass the chain --------------------------------------------------------
         flow.check("LOC-00", "both nodes report the same O state before the local commands",
