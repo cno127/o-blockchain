@@ -67,7 +67,7 @@ otherwise.
 - **Build and tests**: Linux build with CMake; CI builds every pull request and
   runs the unit tests and five O functional tests on a local test network
   (regtest). CI is green when no test fails outside a tracked list of known
-  failures (49 of 168 unit-test programs today, about 30 of them for one cause:
+  failures (49 of 169 unit-test programs today, about 30 of them for one cause:
   the mainnet genesis block is not mined). A new failure turns it red.
 - **O messages have a fixed form**: a user verification, a water price, an
   exchange rate, a validation and an invitation are written and read back the
@@ -117,10 +117,12 @@ The first two keep the measurement loop from running; start there.
 - **Nobody is invited by the protocol and nobody is paid for measuring**
   ([#16](https://github.com/cno127/o-blockchain/issues/16)). The rules are
   decided (random draw from the eligible users, payment once validated, one
-  "no" discards). Coded: the pool of eligible users and a draw every node
-  agrees on (called by nothing yet); an invitation serves once and is answered
-  within 24 hours online or 72 hours offline. Not coded: the code still accepts
-  an invitation from anybody, creates none itself, and pays no measurement.
+  "no" discards). Coded: every block carries the invitations it draws from
+  the eligible users, on the miner's reward transaction, and a block that
+  carries others is refused; an invitation serves once and is answered within
+  24 hours online or 72 hours offline. Not coded: an invitation sent by an
+  ordinary transaction is still accepted, the numbers sent are fixed settings,
+  and no measurement is paid.
 - **A measurement is accepted without being checked**
   ([#19](https://github.com/cno127/o-blockchain/issues/19)): no signature
   check, stored as validated at once, a validator's yes or no is never read.
