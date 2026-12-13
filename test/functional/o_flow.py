@@ -171,21 +171,69 @@ def o_state(node):
 INVITATION_OUTPUT_PREFIX = "6a044f424c4b01010106"
 
 
+def _compact_size(n):
+    return bytes([n]) if n < 253 else b"\xfd" + n.to_bytes(2, "little")
+
+
+def parse_invitation_script(script_hex):
+    """The fields of an output script that carries an invitation message, or None when it is not one.
+    'id' is the identifier as the commands take it."""
+    if not script_hex.startswith(INVITATION_OUTPUT_PREFIX):
+        return None
+    data = bytes.fromhex(script_hex[len(INVITATION_OUTPUT_PREFIX):])
+    # One push: a length byte, OP_PUSHDATA1 (0x4c) and a length byte, or OP_PUSHDATA2 (0x4d) and two.
+    data = data[2:] if data[0] == 0x4c else data[3:] if data[0] == 0x4d else data[1:]
+    key_length = data[33]
+    at = 34 + key_length
+    kind = data[at]
+    currency_length = data[at + 1]
+    currency = data[at + 2:at + 2 + currency_length].decode()
+    at += 2 + currency_length
+    return {
+        "id": data[:32][::-1].hex(),
+        "key_algorithm": data[32],
+        "user": data[34:34 + key_length].hex(),
+        "kind": kind,
+        "currency": currency,
+        "created_at": int.from_bytes(data[at:at + 8], "little", signed=True),
+        "expires_at": int.from_bytes(data[at + 8:at + 16], "little", signed=True),
+        "block_height": int.from_bytes(data[at + 16:at + 20], "little", signed=True),
+        "script": script_hex,
+    }
+
+
+def invitation_script_hex(invite_id, user, kind, currency, created_at, expires_at, block_height=0, key_algorithm=1, **_):
+    """The output script that carries an invitation message, written field by field as the node writes it.
+    No command builds one: the invitations of the chain are the ones a block draws."""
+    user_bytes = bytes.fromhex(user)
+    data = (bytes.fromhex(invite_id)[::-1]
+            + bytes([key_algorithm]) + _compact_size(len(user_bytes)) + user_bytes
+            + bytes([kind])
+            + _compact_size(len(currency)) + currency.encode()
+            + created_at.to_bytes(8, "little", signed=True)
+            + expires_at.to_bytes(8, "little", signed=True)
+            + block_height.to_bytes(4, "little", signed=True)
+            + b"\x00")                                    # no signature
+    push = bytes([len(data)]) if len(data) < 76 else b"\x4c" + bytes([len(data)])
+    return INVITATION_OUTPUT_PREFIX + (push + data).hex()
+
+
+def invitation_tx_hex(invite_id, user, kind, currency, created_at, expires_at):
+    """An unfunded transaction whose one output carries an invitation message (to hand to sign_o_tx)."""
+    script = bytes.fromhex(invitation_script_hex(invite_id, user, kind, currency, created_at, expires_at))
+    return ("02000000" + "00" + "01" + "00" * 8 + _compact_size(len(script)).hex() + script.hex() + "00000000")
+
+
 def block_invitation_list(node, height):
-    """The invitations the block at this height carries in its reward transaction, in order:
-    identifier (as the commands take it), invited public key, kind (2 water price, 3 exchange rate)."""
+    """The invitations the block at this height carries in its reward transaction, in order: identifier
+    ('id', as the commands take it), invited public key ('user'), kind (2 water price, 3 exchange rate),
+    and the other fields of the message."""
     block = node.getblock(node.getblockhash(height), 2)
     found = []
     for out in block["tx"][0]["vout"]:
-        script = out["scriptPubKey"]["hex"]
-        if not script.startswith(INVITATION_OUTPUT_PREFIX):
-            continue
-        data = bytes.fromhex(script[len(INVITATION_OUTPUT_PREFIX):])
-        # One push: a length byte, or OP_PUSHDATA1 (0x4c) and a length byte.
-        data = data[2:] if data[0] == 0x4c else data[1:]
-        # identifier (32 bytes, shown reversed), key (algorithm byte, length byte, key), kind.
-        key_length = data[33]
-        found.append({"id": data[:32][::-1].hex(), "user": data[34:34 + key_length].hex(), "kind": data[34 + key_length]})
+        fields = parse_invitation_script(out["scriptPubKey"]["hex"])
+        if fields:
+            found.append(fields)
     return found
 
 

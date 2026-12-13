@@ -37,7 +37,7 @@ The standard runner works too: `<build dir>/test/functional/test_runner.py featu
 
 ## 3. How to read a result
 
-Every step has an id (`INV-05`) and ends as one of:
+Every step has an id (`WP-05`) and ends as one of:
 
 - **PASS**: the step did what the flow needs.
 - **FAIL**: it raised an error or gave another result. The detail column quotes the node.
@@ -56,7 +56,7 @@ Two things the tests do on purpose:
 - Nodes run with `-rpcdoccheck=0`, so that a command whose result differs from its own
   documentation still answers and the flow can be followed. Step `RPC-07` lists those commands.
 - An O transaction the relay rules refuse is placed in a block directly, so that the steps
-  after it can still be observed. The refusal itself is a step of its own (`INV-03`).
+  after it can still be observed. The refusal itself is a step of its own (`ID-03`).
 
 ## 4. Adding a step
 

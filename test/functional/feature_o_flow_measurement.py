@@ -18,7 +18,8 @@ from fractions import Fraction
 
 from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
-from o_flow import NO_DOC_CHECK, Flow, block_invitation_list, data_output_hex, expect, o_state, same_on_all, sign_o_tx
+from o_flow import (NO_DOC_CHECK, Flow, block_invitation_list, data_output_hex, expect, invitation_script_hex,
+                    invitation_tx_hex, o_state, same_on_all, sign_o_tx)
 
 
 class OFlowMeasurement(BitcoinTestFramework):
@@ -152,11 +153,33 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         # ---- invitation --------------------------------------------------------------------------
         def create_invite():
-            r = wa.submitinvitetx(invite_id, measurer_pubkey, "water_price", "USD", "1900000000")
-            expect("tx_hex" in r, f"no transaction returned: {r}")
-            return r
-        flow.check("INV-01", "an invitation transaction is built (the chain does not accept what it carries: INV-06, INV-07)", create_invite)
-        carry("INV", "invitation", wa, a)
+            # No command builds an invitation: the message is written here by hand. First check the
+            # writing against the node's own: an invitation a block drew, written again from its fields,
+            # must give the same bytes.
+            self.generate(a, 1)  # the first block after the verification: it draws the verified user
+            tip = a.getblockcount()
+            drawn_by_block = block_invitation_list(a, tip)
+            expect(drawn_by_block, f"block {tip} carries no invitation for the verified user")
+            for own in drawn_by_block:
+                rewritten = invitation_script_hex(invite_id=own["id"], **{k: v for k, v in own.items() if k != "id"})
+                expect(rewritten == own["script"], "an invitation written by hand differs from the one the node wrote")
+            now = a.getblock(a.getbestblockhash())["time"]
+            return {"tx_hex": invitation_tx_hex(invite_id, measurer_pubkey, 2, "USD", now, now + 86400)}
+        flow.check("INV-01", "an invitation transaction is written by hand, in the form the node writes (no command builds one)",
+                   create_invite, needs=["ID-04"])
+
+        def invite_mined():
+            mark = self.log_size(b)
+            signed = sign_o_tx(wa, flow.values["INV-01"]["tx_hex"])
+            block = self.generateblock(a, mining_address, [signed])["hash"]
+            self.sync_blocks()
+            expect(a.decoderawtransaction(signed)["txid"] in b.getblock(block)["tx"], "the transaction is not in the block node B received")
+            lines = self.log_lines(b, mark)
+            expect(any("an invitation carried by a transaction is not accepted" in line for line in lines),
+                   "node B did not say it read an invitation and left it: " + " / ".join(lines)[:300])
+            return "mined; node B read the invitation and did not store it"
+        flow.check("INV-04", "a block carrying that transaction is accepted by both nodes, and the other node does not store the invitation",
+                   invite_mined, needs=["INV-01"])
 
         def invite_counted():
             # Nobody invites: the nodes count the invitations the blocks drew, and not the one a transaction carried.
@@ -287,7 +310,7 @@ class OFlowMeasurement(BitcoinTestFramework):
         flow.check("NEG-01", "a water price sent without an invitation is not counted", uninvited, needs=["WP-01"])
 
         def invited_by_a_transaction():
-            # The invitation of INV-01 was carried by an ordinary transaction and mined: it invites nobody.
+            # The invitation of INV-01 was carried by an ordinary transaction and mined (INV-04): it invites nobody.
             before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
             r = wb.submitwaterpricetx("USD", "1520000", invite_id, "url", "https://example.org/water-tx-invite", measurer_pubkey)
             mine_quietly(wb, r["tx_hex"])
