@@ -836,4 +836,35 @@ BOOST_AUTO_TEST_CASE(a_block_must_carry_exactly_its_invitations)
     BOOST_CHECK(Submit(changed([](std::vector<CTxOut>&, size_t) {})));
 }
 
+// A reward transaction is read for its invitations only: a measurement a miner
+// puts in its own reward transaction is not counted.
+BOOST_AUTO_TEST_CASE(a_measurement_in_a_reward_transaction_is_not_counted)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const uint256 invite_id{uint256{71}};
+    StoreInvite(invite_id, m_user, /*expires=*/t0 + DAY);
+    const auto water{Water(invite_id, m_user, t0 - 50)};
+
+    auto block{NewBlock({}, t0)};
+    CMutableTransaction coinbase{*block->vtx[0]};
+    coinbase.vout.insert(coinbase.vout.begin() + 1, CTxOut{0, water.ToScript()}); // before the invitations
+    block->vtx[0] = MakeTransactionRef(coinbase);
+    node::RegenerateCommitments(*block, *m_node.chainman);
+    while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) ++block->nNonce;
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value(),
+                        "a measurement in a reward transaction was counted");
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(invite_id)->is_used);
+    // The block's invitations were read all the same.
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*block).size(), 2U);
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(CoinbaseInvitations(*block)[0].invite_id).has_value());
+
+    // The same measurement in an ordinary transaction is counted.
+    SpendChain chain{m_spendable, m_spendable_value};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

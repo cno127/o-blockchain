@@ -96,10 +96,10 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
             }
             
             case OTransactions::OTxType::MEASUREMENT_INVITE: {
-                auto data = OTransactions::ExtractMeasurementInvite(*tx);
-                if (data.has_value()) {
-                    processed = ProcessMeasurementInvite(data.value(), *tx, height, block_time);
-                }
+                // Nobody invites (decided 13 December 2026). The invitations of
+                // a block are the ones its reward transaction carries, read
+                // above; one carried by an ordinary transaction is not stored.
+                LogPrintf("O Validation: an invitation carried by a transaction is not accepted (the block draws them)\n");
                 break;
             }
             
