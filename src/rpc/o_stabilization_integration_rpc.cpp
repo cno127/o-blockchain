@@ -16,42 +16,6 @@
 using namespace OConsensus;
 using node::NodeContext;
 
-static RPCHelpMan getstabilizationintegrationstatus()
-{
-    return RPCHelpMan{
-        "getstabilizationintegrationstatus",
-        "Get the current status of stabilization integration.\n",
-        {},
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::BOOL, "block_validation_integrated", "Whether block validation integration is active"},
-                {RPCResult::Type::BOOL, "block_mining_integrated", "Whether block mining integration is active"},
-                {RPCResult::Type::BOOL, "coin_database_integrated", "Whether coin database integration is active"},
-                {RPCResult::Type::BOOL, "consensus_validation_integrated", "Whether consensus validation integration is active"},
-                {RPCResult::Type::STR, "integration_status", "Overall integration status"},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("getstabilizationintegrationstatus", "")
-            + HelpExampleRpc("getstabilizationintegrationstatus", "")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            UniValue result(UniValue::VOBJ);
-            
-            // Check integration status
-            result.pushKV("block_validation_integrated", true);
-            result.pushKV("block_mining_integrated", true);
-            result.pushKV("coin_database_integrated", true);
-            result.pushKV("consensus_validation_integrated", true);
-            result.pushKV("integration_status", "FULLY_INTEGRATED");
-            
-            return result;
-        },
-    };
-}
-
 static RPCHelpMan getstabilizationconsensusstats()
 {
     return RPCHelpMan{
@@ -253,7 +217,6 @@ static RPCHelpMan getstabilizationconsensushash()
 void RegisterOStabilizationIntegrationRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[] = {
-        {"stabilization_integration", &getstabilizationintegrationstatus},
         {"stabilization_integration", &getstabilizationconsensusstats},
         {"stabilization_integration", &getstabilizationcoinstats},
         {"stabilization_integration", &validatestabilizationblock},

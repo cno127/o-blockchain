@@ -94,6 +94,13 @@ public:
  */
 class CWaterPriceMeasurementData {
 public:
+    /** Largest price a transaction may carry: 10^15 millionths, that is one
+     *  billion fiat units a litre. It only keeps later arithmetic far from the
+     *  limits of a 64-bit number. It is NOT a judgement on what water costs:
+     *  a litre costs thousands of units in many currencies, and the old limit
+     *  of 1,000 units shut those currencies out. */
+    static constexpr int64_t MAX_PRICE{1'000'000'000'000'000};
+
     std::string currency_code;               // USD, EUR, JPY, etc.
     int64_t price;                           // Price * 1,000,000 (6 decimal places)
     OKey measurer;                           // Who submitted the measurement (algorithm byte + key)

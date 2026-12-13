@@ -252,7 +252,8 @@ bool ProcessWaterPriceMeasurement(
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(), block_time)) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(),
+                                       OMeasurement::MeasurementType::WATER_PRICE, data.currency_code, "", block_time)) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -304,7 +305,8 @@ bool ProcessExchangeRateMeasurement(
     }
     
     // Validate measurement invitation
-    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(), block_time)) {
+    if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(),
+                                       OMeasurement::MeasurementType::EXCHANGE_RATE, data.from_currency, data.to_currency, block_time)) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -393,7 +395,17 @@ bool ValidateUserSignature(const OTransactions::CUserVerificationData& data) {
     return valid;
 }
 
-bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer, int64_t block_time) {
+namespace {
+//! An O currency and its fiat currency are one lane: "OUSD" and "USD".
+std::string CurrencyLane(const std::string& code)
+{
+    return (code.size() == 4 && code[0] == 'O') ? code.substr(1) : code;
+}
+} // namespace
+
+bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
+                                   OMeasurement::MeasurementType type, const std::string& currency,
+                                   const std::string& other_currency, int64_t block_time) {
     if (!OMeasurement::g_measurement_db) {
         return false;
     }
@@ -406,6 +418,22 @@ bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& meas
     // Check if invitation is for this measurer
     if (invite->invited_user != measurer) {
         return false;
+    }
+
+    // The invitation is for one kind of measurement...
+    if (invite->type != type) {
+        return false;
+    }
+
+    // ...and, when it names a currency, for that currency (either side of the
+    // pair for an exchange rate).
+    if (!invite->currency_code.empty()) {
+        const std::string lane{CurrencyLane(invite->currency_code)};
+        const bool first{lane == CurrencyLane(currency)};
+        const bool second{!other_currency.empty() && lane == CurrencyLane(other_currency)};
+        if (!first && !second) {
+            return false;
+        }
     }
     
     // Not expired at the time of the block (not at the time on this node's clock)

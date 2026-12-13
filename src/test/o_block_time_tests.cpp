@@ -270,8 +270,9 @@ BOOST_AUTO_TEST_CASE(an_expired_invitation_is_refused_by_the_time_of_the_block)
     const CTransaction tx{Carry(water.ToScript())};
 
     SetMockTime(expires - 1000); // this node's clock says: not expired yet
-    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(invite_id, m_user, /*block_time=*/expires));     // the last second
-    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, m_user, /*block_time=*/expires + 1));
+    const auto kind{OMeasurement::MeasurementType::WATER_PRICE};
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(invite_id, m_user, kind, "USD", "", /*block_time=*/expires));     // the last second
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, m_user, kind, "USD", "", /*block_time=*/expires + 1));
     BOOST_CHECK(!OConsensus::ProcessWaterPriceMeasurement(water, tx, 102, /*block_time=*/expires + 1));
     BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
     BOOST_CHECK(OConsensus::ProcessWaterPriceMeasurement(water, tx, 102, /*block_time=*/expires));
@@ -279,7 +280,7 @@ BOOST_AUTO_TEST_CASE(an_expired_invitation_is_refused_by_the_time_of_the_block)
 
     // Somebody else's invitation stays refused.
     const CPubKey other{AddUser("block_time_other_user", 4000000000)};
-    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, other, /*block_time=*/expires));
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(invite_id, other, kind, "USD", "", /*block_time=*/expires));
 }
 
 // A verification that has run out by the time of the block does not count,
