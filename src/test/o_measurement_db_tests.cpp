@@ -10,6 +10,7 @@
 #include <vector>
 #include <measurement/measurement_system.h>
 #include <test/util/setup_common.h>
+#include <hash.h>
 #include <boost/test/unit_test.hpp>
 #include <util/strencodings.h>
 #include <uint256.h>
@@ -467,6 +468,124 @@ BOOST_AUTO_TEST_CASE(pruning_old_measurements_leaves_no_index_behind)
     BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 0, 1000).size(), 2U);
     BOOST_REQUIRE(db->PruneOldMeasurements(/*cutoff_timestamp=*/1000));
     BOOST_CHECK_EQUAL(db->GetWaterPriceCount(), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+// ---------------------------------------------------------------------------
+// The index of the invitations by date: how many invitations of one kind were
+// made for a currency in a window of time.
+// ---------------------------------------------------------------------------
+
+namespace {
+MeasurementInvite DatedInvite(int n, MeasurementType type, const std::string& currency, int64_t when)
+{
+    MeasurementInvite invite;
+    invite.invite_id = (HashWriter{} << std::string{"dated invite"} << n).GetSHA256();
+    invite.type = type;
+    invite.currency_code = currency;
+    invite.created_at = when;
+    invite.expires_at = when + 1000;
+    return invite;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(invitations_are_counted_by_kind_currency_and_date)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    const auto water{MeasurementType::WATER_PRICE};
+    const auto rate{MeasurementType::EXCHANGE_RATE};
+    const auto count{[&](MeasurementType type, const std::string& currency, int64_t from, int64_t to) {
+        return db->CountInvitesInRange(type, currency, from, to);
+    }};
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 0U);
+
+    for (int n = 0; n < 10; ++n) { // dated 100, 110, ... 190
+        const auto invite{DatedInvite(n, water, "USD", 100 + 10 * n)};
+        BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+    }
+    const auto other_kind{DatedInvite(50, rate, "USD", 150)};
+    const auto other_currency{DatedInvite(51, water, "EUR", 150)};
+    const auto longer_code{DatedInvite(52, water, "USDT", 150)};
+    const auto before_1970{DatedInvite(53, water, "USD", -5)};
+    for (const auto& invite : {other_kind, other_currency, longer_code, before_1970}) BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 10U);
+    BOOST_CHECK_EQUAL(count(water, "USD", -10, 1000), 11U);  // a date before 1970 sorts before, not after
+    BOOST_CHECK_EQUAL(count(water, "USD", 100, 190), 10U);   // both ends included
+    BOOST_CHECK_EQUAL(count(water, "USD", 101, 189), 8U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 150, 150), 1U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 151, 159), 0U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 191, 1000), 0U);
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "EUR", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "USDT", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "US", 0, 1000), 0U);
+    BOOST_CHECK_EQUAL(count(rate, "EUR", 0, 1000), 0U);
+
+    // An invitation that has served is still an invitation that was made.
+    const auto third{DatedInvite(3, water, "USD", 130)};
+    BOOST_REQUIRE(db->MarkInviteUsed(third.invite_id));
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 10U);
+    // Written again with another date, another kind: counted where it now is, and only there.
+    auto moved{third};
+    moved.created_at = 500;
+    BOOST_REQUIRE(db->WriteInvite(moved.invite_id, moved));
+    BOOST_CHECK_EQUAL(count(water, "USD", 100, 190), 9U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 500, 500), 1U);
+    moved.type = rate;
+    BOOST_REQUIRE(db->WriteInvite(moved.invite_id, moved));
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 9U);
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 2U);
+
+    // Erased: nothing is left behind.
+    BOOST_REQUIRE(db->EraseInvite(moved.invite_id));
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 1U);
+    for (int n = 0; n < 10; ++n) BOOST_REQUIRE(db->EraseInvite(DatedInvite(n, water, "USD", 0).invite_id));
+    for (const auto& invite : {other_kind, other_currency, longer_code, before_1970}) BOOST_REQUIRE(db->EraseInvite(invite.invite_id));
+    BOOST_CHECK_EQUAL(count(water, "USD", -10, 1000), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+BOOST_AUTO_TEST_CASE(an_older_database_gets_its_invitation_index_when_opened)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    for (int n = 0; n < 5; ++n) {
+        const auto invite{DatedInvite(n, MeasurementType::WATER_PRICE, "USD", 100 + n)};
+        BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+    }
+    const uint256 with_index{db->GetStateHash()};
+
+    db->DropInviteIndexForTest(); // the invitations are there, the index is not
+    BOOST_CHECK(db->GetStateHash() != with_index);
+    BOOST_CHECK_EQUAL(db->GetInviteCount(), 5U);
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 0U);
+
+    db->EnsureInviteIndex(); // what opening the database does
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 5U);
+    BOOST_CHECK(db->GetStateHash() == with_index);
+    db->EnsureInviteIndex(); // a second time changes nothing
+    BOOST_CHECK(db->GetStateHash() == with_index);
+}
+
+BOOST_AUTO_TEST_CASE(invitations_written_together_or_pruned_keep_the_index_right)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    std::vector<std::pair<uint256, MeasurementInvite>> together;
+    for (int n = 0; n < 6; ++n) {
+        const auto invite{DatedInvite(n, MeasurementType::EXCHANGE_RATE, "MXN", 100 + n)}; // each ends 1,000 later
+        together.emplace_back(invite.invite_id, invite);
+    }
+    BOOST_REQUIRE(db->BatchWriteInvites(together));
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 6U);
+    BOOST_REQUIRE(db->MarkInviteUsed(together[5].first));
+    // Pruned at 1,102: the one that served (the last), and the two that ended at 1,100 and 1,101.
+    BOOST_REQUIRE(db->PruneExpiredInvites(1102));
+    BOOST_CHECK_EQUAL(db->GetInviteCount(), 3U);
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 3U);
+    BOOST_REQUIRE(db->PruneExpiredInvites(5000));
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 0U);
     BOOST_CHECK(db->GetStateHash() == empty);
 }
 

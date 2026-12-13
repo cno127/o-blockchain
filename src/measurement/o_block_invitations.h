@@ -45,15 +45,21 @@ class CIdentityUserDB;
  *   - the number of measurements wanted in a day is MEASUREMENT_TARGET_PER_DAY;
  *   - the measurements stored in the 24 hours that end at the block before
  *     are counted; what is missing is divided by the share of invitations
- *     expected to be answered (ASSUMED_ANSWERS_PER_100_INVITATIONS);
+ *     answered;
+ *   - that share is measured: the measurements stored in those 24 hours
+ *     against the invitations made in those 24 hours, for this currency and
+ *     this kind. Until MIN_INVITATIONS_FOR_MEASURED_SHARE invitations have
+ *     been made in the 24 hours it is ASSUMED_ANSWERS_PER_100_INVITATIONS. It
+ *     is never taken above one answer per invitation, nor below
+ *     MIN_ANSWERS_PER_100_INVITATIONS;
  *   - at most INVITATIONS_PER_DRAW, nobody twice in one draw, and at most
  *     MAX_INVITATIONS_PER_BLOCK in a block, shared equally between the draws.
  * So invitations go out at every block until the day's number is reached.
  *
- * NOT DONE YET: the share answered is a fixed figure. The rule decided is that
- * the share MEASURED (invitations sent against measurements received, per
- * currency) sizes the sends once the number has been reached; that needs an
- * index of the invitations by date.
+ * The share measured (invitations sent against measurements received, per
+ * currency) sizes the sends: decided 13 December 2026. An invitation still
+ * open, which may yet be answered, counts as sent and not answered; the
+ * invitations already out are not subtracted from what a draw asks for.
  *
  * The figures below are settings, generous on purpose for a test network and
  * for the beginning, when blocks carry little else (13 December 2026: "for
@@ -67,8 +73,13 @@ class CMeasurementDB;
 inline constexpr int MEASUREMENT_TARGET_PER_DAY{200};
 /** The day over which the measurements stored are counted. */
 inline constexpr int64_t MEASUREMENT_TARGET_WINDOW_SECONDS{24 * 60 * 60};
-/** Of 100 invitations, how many are expected to bring a measurement. */
+/** Of 100 invitations, how many are expected to bring a measurement, as long
+ *  as too few have been made in the day to measure it. */
 inline constexpr int ASSUMED_ANSWERS_PER_100_INVITATIONS{50};
+/** From how many invitations made in the day the share answered is measured. */
+inline constexpr int MIN_INVITATIONS_FOR_MEASURED_SHARE{20};
+/** The measured share is not taken below this many answers for 100 invitations. */
+inline constexpr int MIN_ANSWERS_PER_100_INVITATIONS{1};
 /** Most invitations of one draw (one currency, one kind, one block). */
 inline constexpr int INVITATIONS_PER_DRAW{50};
 /** Most invitations of one block, all currencies and both kinds together.
@@ -79,8 +90,10 @@ inline constexpr int64_t INVITATION_OUTPUT_MAX_WEIGHT{4 * 144};
 
 /** How many invitations a draw wants, before the limits of the pool, of the
  *  draw and of the block: what is missing of the day's number, divided by the
- *  share expected to be answered, rounded up. Nothing once it is reached. */
-int InvitationsWanted(int measurements_in_window);
+ *  share of invitations answered (measured from the two counts, or assumed
+ *  when too few invitations were made), rounded up. Nothing once the number
+ *  is reached. */
+int InvitationsWanted(int measurements_in_window, int invitations_in_window);
 
 /** One draw: the eligible users of a currency, for one kind of measurement. */
 struct InvitationDraw {
@@ -88,6 +101,7 @@ struct InvitationDraw {
     MeasurementType type;          //!< WATER_PRICE or EXCHANGE_RATE
     std::vector<CPubKey> pool;     //!< the eligible users of the currency
     int measurements_in_window{0}; //!< measurements of this kind stored in the day
+    int invitations_in_window{0};  //!< invitations of this kind made in the day
 };
 
 /** The invitations of a block from its draws. Pure: reads nothing else. The

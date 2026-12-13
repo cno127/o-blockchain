@@ -151,18 +151,43 @@ struct Databases : BasicTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(o_block_invitations_tests, Databases)
 
-// The number a draw asks for: what is missing of 200 a day, at one answer for
-// two invitations. (Expected values: ceil((200 - n) * 100 / 50), worked out
-// apart from the code.)
+// The number a draw asks for: what is missing of 200 a day, divided by the
+// share of invitations answered. (Expected values worked out apart from the
+// code, in exact fractions: ceil((200 - m) / share), share = 1/2 under 20
+// invitations, else m / invitations kept between 1/100 and 1.)
 BOOST_AUTO_TEST_CASE(how_many_a_draw_wants)
 {
-    BOOST_CHECK_EQUAL(InvitationsWanted(0), 400);
-    BOOST_CHECK_EQUAL(InvitationsWanted(1), 398);
-    BOOST_CHECK_EQUAL(InvitationsWanted(100), 200);
-    BOOST_CHECK_EQUAL(InvitationsWanted(199), 2);
-    BOOST_CHECK_EQUAL(InvitationsWanted(200), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(5000), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(-3), 400);
+    // Too few invitations in the day to measure: one answer for two invitations.
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 0), 398);
+    BOOST_CHECK_EQUAL(InvitationsWanted(100, 0), 200);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 0), 2);
+    BOOST_CHECK_EQUAL(InvitationsWanted(-3, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(10, 19), 380);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19), 20);
+    // The number of the day is reached: nothing, whatever the share.
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(5000, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 1'000'000), 0);
+    // From 20 invitations in the day the share is the one measured.
+    BOOST_CHECK_EQUAL(InvitationsWanted(10, 20), 380);     // 10 for 20: one for two
+    BOOST_CHECK_EQUAL(InvitationsWanted(10, 40), 760);     // one for four
+    BOOST_CHECK_EQUAL(InvitationsWanted(100, 400), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 380), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 760), 40);
+    BOOST_CHECK_EQUAL(InvitationsWanted(150, 200), 67);    // three for four: 50 * 4 / 3, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 300), 2);     // 300 / 199, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(2, 101), 9999);    // 198 * 101 / 2
+    // Never above one answer per invitation.
+    BOOST_CHECK_EQUAL(InvitationsWanted(150, 150), 50);
+    BOOST_CHECK_EQUAL(InvitationsWanted(150, 149), 50);
+    BOOST_CHECK_EQUAL(InvitationsWanted(120, 100), 80);
+    // Never below one answer for a hundred invitations.
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 100), 19'900);  // one for a hundred exactly
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 101), 19'900);
+    BOOST_CHECK_EQUAL(InvitationsWanted(3, 1000), 19'700);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 500), 20'000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 2'000'000'000), 20'000);
 }
 
 BOOST_AUTO_TEST_CASE(one_user_is_invited_once_for_each_kind)
@@ -435,6 +460,15 @@ BOOST_AUTO_TEST_CASE(the_measured_share_of_answers_sizes_the_sends)
         AddInvite(measurements, 5000 + n, NOW - 24 * HOUR - 1);
     }
     BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), one_for_four);
+    // Fewer than 20 invitations in the day: the share is not measured, one answer for two is assumed.
+    {
+        CMeasurementDB few{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 190; ++n) AddWater(few, n, NOW - HOUR);
+        for (int n = 1; n <= 19; ++n) AddInvite(few, n, NOW - HOUR);
+        BOOST_CHECK_EQUAL(Count(BlockInvitations(identity, few, PREVIOUS, NOW, 102), 0x02, "USD"), 20);
+        AddInvite(few, 20, NOW - HOUR); // 190 answers for 20 invitations: not above one answer per invitation, 10 to send
+        BOOST_CHECK_EQUAL(Count(BlockInvitations(identity, few, PREVIOUS, NOW, 102), 0x02, "USD"), 10);
+    }
     // The first and the last second of the day count. (190 answers for 798 invitations: 10 * 798 / 190 = 42;
     // for 836: 44.)
     for (int n = 1; n <= 38; ++n) AddInvite(measurements, 6000 + n, NOW - 24 * HOUR);

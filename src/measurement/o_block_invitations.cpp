@@ -13,6 +13,7 @@
 #include <tinyformat.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <tuple>
 
@@ -29,11 +30,25 @@ int KindOrder(MeasurementType type) { return type == MeasurementType::WATER_PRIC
 bool HasFiat(const std::string& o_currency) { return o_currency.size() == 4 && o_currency[0] == 'O'; }
 } // namespace
 
-int InvitationsWanted(int measurements_in_window)
+int InvitationsWanted(int measurements_in_window, int invitations_in_window)
 {
     if (measurements_in_window >= MEASUREMENT_TARGET_PER_DAY) return 0;
-    const int missing{MEASUREMENT_TARGET_PER_DAY - std::max(measurements_in_window, 0)};
-    return (missing * 100 + ASSUMED_ANSWERS_PER_100_INVITATIONS - 1) / ASSUMED_ANSWERS_PER_100_INVITATIONS;
+    const int64_t measured{std::max(measurements_in_window, 0)};
+    const int64_t missing{MEASUREMENT_TARGET_PER_DAY - measured};
+    // The share of invitations answered, as `answers` for `sent`. Whole numbers only.
+    int64_t answers{ASSUMED_ANSWERS_PER_100_INVITATIONS};
+    int64_t sent{100};
+    if (invitations_in_window >= MIN_INVITATIONS_FOR_MEASURED_SHARE) {
+        answers = measured;
+        sent = invitations_in_window;
+        if (answers > sent) answers = sent; // measurements that answer older invitations: one answer per invitation at most
+        if (answers * 100 < sent * MIN_ANSWERS_PER_100_INVITATIONS) {
+            answers = MIN_ANSWERS_PER_100_INVITATIONS;
+            sent = 100;
+        }
+    }
+    const int64_t wanted{(missing * sent + answers - 1) / answers};
+    return static_cast<int>(std::min<int64_t>(wanted, std::numeric_limits<int>::max()));
 }
 
 std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
@@ -59,7 +74,7 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
     std::vector<int> asked;
     int asking{0};
     for (const InvitationDraw& draw : draws) {
-        asked.push_back(InvitationsWanted(draw.measurements_in_window));
+        asked.push_back(InvitationsWanted(draw.measurements_in_window, draw.invitations_in_window));
         if (asked.back() > 0) ++asking;
     }
     if (asking == 0) return invitations;
@@ -105,8 +120,13 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
         const std::string fiat{o_currency.substr(1)};
         const int water{static_cast<int>(measurement_db.GetWaterPricesInRange(fiat, from, previous_block_time).size())};
         const int rates{static_cast<int>(measurement_db.GetExchangeRatesInRange(o_currency, fiat, from, previous_block_time).size())};
-        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water});
-        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates});
+        // The invitations made in the same day, by the date of the block that carried them.
+        const auto made{[&](MeasurementType type) {
+            return static_cast<int>(std::min<size_t>(measurement_db.CountInvitesInRange(type, fiat, from, previous_block_time),
+                                                     std::numeric_limits<int>::max()));
+        }};
+        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water, made(MeasurementType::WATER_PRICE)});
+        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates, made(MeasurementType::EXCHANGE_RATE)});
     }
     return DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height);
 }

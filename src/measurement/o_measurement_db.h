@@ -27,6 +27,7 @@ static constexpr uint8_t DB_DAILY_AVERAGE = 'd';      // Daily averages by curre
 static constexpr uint8_t DB_WATER_BY_CURRENCY = 'W';  // Index: currency -> measurement IDs
 static constexpr uint8_t DB_EXCHANGE_BY_PAIR = 'E';   // Index: currency pair -> measurement IDs
 static constexpr uint8_t DB_INVITE_BY_USER = 'I';     // Index: user -> invite IDs
+static constexpr uint8_t DB_INVITE_BY_LANE = 'J';     // Index: kind and currency, by date -> invite IDs
 static constexpr uint8_t DB_MEASUREMENT_STATS = 's';  // Statistics
 static constexpr uint8_t DB_MEASUREMENT_VERSION = 'v'; // Database version
 
@@ -123,6 +124,20 @@ public:
     /** Erase invite */
     bool EraseInvite(const uint256& invite_id);
     
+    /** How many invitations of one kind were made for a currency in a window of
+     *  time (both ends included), by the date of the invitation. Reads the
+     *  index below, not the records. */
+    size_t CountInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const;
+
+    /** The index of the invitations: one small key per invitation (kind and
+     *  currency, date, id), kept beside the records by every write and erase.
+     *  This builds it for a database that has none. Called when the database
+     *  is opened. */
+    void EnsureInviteIndex();
+
+    /** Test only: removes that index and its marker. */
+    void DropInviteIndexForTest();
+
     /** Get all invites for a user */
     std::vector<MeasurementInvite> GetUserInvites(const CPubKey& user) const;
     
