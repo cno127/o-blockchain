@@ -37,7 +37,6 @@ void RegisterOCurrencyRPCCommands(CRPCTable &tableRPC);
 void RegisterOLayer2RPCCommands(CRPCTable &tableRPC); // Layer 2 prototype (test option -olayer2prototype)
 // void RegisterOCurrencyLifecycleRPCCommands(CRPCTable &tableRPC);  // Temporarily disabled
 // void RegisterOBrightIDRPCCommands(CRPCTable &tableRPC);  // Temporarily disabled
-// void RegisterOBlockchainRPCCommands(CRPCTable &tableRPC);
 
 static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
 {
@@ -69,7 +68,6 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &t)
            RegisterOLayer2RPCCommands(t);
            // RegisterOCurrencyLifecycleRPCCommands(t);  // Temporarily disabled
            // RegisterOBrightIDRPCCommands(t);  // Temporarily disabled
-           // RegisterOBlockchainRPCCommands(t);
 }
 
 #endif // BITCOIN_RPC_REGISTER_H
