@@ -698,6 +698,8 @@ BOOST_AUTO_TEST_CASE(two_currencies_share_what_a_block_can_carry)
     BOOST_REQUIRE(mint.well_formed);
     BOOST_REQUIRE_EQUAL(mint.groups.size(), 2U);
     BOOST_CHECK_EQUAL(mint.total, BLOCK_MINT_CEILING);
+    // What is due in the block, all currencies together, stays a number too.
+    BOOST_CHECK_EQUAL(g_stabilization_mining.CalculateStabilizationCoins(*block, height), BLOCK_MINT_CEILING);
     // Each group: its marker, then its payments.
     size_t at{0};
     for (const auto& [currency, count] : mint.groups) {
