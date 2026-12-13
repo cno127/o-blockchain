@@ -1,0 +1,157 @@
+// Copyright (c) 2026 The O Blockchain Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <measurement/o_block_invitations.h>
+
+#include <consensus/o_brightid_db.h>
+#include <consensus/validation.h>
+#include <hash.h>
+#include <measurement/o_invitation_draw.h>
+#include <measurement/o_measurement_db.h>
+#include <primitives/block.h>
+#include <tinyformat.h>
+
+#include <algorithm>
+#include <map>
+#include <tuple>
+
+namespace OMeasurement {
+
+namespace {
+//! The byte an invitation message carries for a kind of measurement.
+uint8_t KindByte(MeasurementType type) { return type == MeasurementType::WATER_PRICE ? 0x02 : 0x03; }
+
+//! Water before exchange rate.
+int KindOrder(MeasurementType type) { return type == MeasurementType::WATER_PRICE ? 0 : 1; }
+
+//! An O currency with a national currency: "OUSD" measures "USD".
+bool HasFiat(const std::string& o_currency) { return o_currency.size() == 4 && o_currency[0] == 'O'; }
+} // namespace
+
+int InvitationsWanted(int measurements_in_window)
+{
+    if (measurements_in_window >= MEASUREMENT_TARGET_PER_DAY) return 0;
+    const int missing{MEASUREMENT_TARGET_PER_DAY - std::max(measurements_in_window, 0)};
+    return (missing * 100 + ASSUMED_ANSWERS_PER_100_INVITATIONS - 1) / ASSUMED_ANSWERS_PER_100_INVITATIONS;
+}
+
+std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
+                                                                        const uint256& previous_block_hash,
+                                                                        int64_t previous_block_time, int height)
+{
+    std::vector<OTransactions::CMeasurementInviteData> invitations;
+    // Only what can be measured, and one draw per currency and kind.
+    draws.erase(std::remove_if(draws.begin(), draws.end(), [](const InvitationDraw& draw) {
+                    return !HasFiat(draw.o_currency) || draw.pool.empty() ||
+                           (draw.type != MeasurementType::WATER_PRICE && draw.type != MeasurementType::EXCHANGE_RATE);
+                }),
+                draws.end());
+    std::stable_sort(draws.begin(), draws.end(), [](const InvitationDraw& a, const InvitationDraw& b) {
+        return std::make_tuple(a.o_currency, KindOrder(a.type)) < std::make_tuple(b.o_currency, KindOrder(b.type));
+    });
+    draws.erase(std::unique(draws.begin(), draws.end(), [](const InvitationDraw& a, const InvitationDraw& b) {
+                    return a.o_currency == b.o_currency && a.type == b.type;
+                }),
+                draws.end());
+
+    // What each draw asks for, then the block's number shared equally.
+    std::vector<int> asked;
+    int asking{0};
+    for (const InvitationDraw& draw : draws) {
+        asked.push_back(InvitationsWanted(draw.measurements_in_window));
+        if (asked.back() > 0) ++asking;
+    }
+    if (asking == 0) return invitations;
+    const int per_draw{std::min(INVITATIONS_PER_DRAW, std::max(1, MAX_INVITATIONS_PER_BLOCK / asking))};
+
+    for (size_t i = 0; i < draws.size(); ++i) {
+        // More draws than the block's number: one each, until it is reached.
+        if (static_cast<int>(invitations.size()) >= MAX_INVITATIONS_PER_BLOCK) break;
+        const int count{std::min(asked[i], per_draw)};
+        if (count <= 0) continue;
+        const InvitationDraw& draw{draws[i]};
+        const uint256 seed{InvitationDrawSeed(previous_block_hash, draw.o_currency, draw.type, height)};
+        for (const CPubKey& user : DrawMeasurers(draw.pool, count, seed)) {
+            OTransactions::CMeasurementInviteData data;
+            HashWriter id{};
+            id << std::string{"O/measurement-invitation/1"} << seed << user;
+            data.invite_id = id.GetSHA256();
+            data.invited_user = user;
+            data.measurement_type = KindByte(draw.type);
+            data.currency_code = draw.o_currency.substr(1);
+            // The record is dated by the block that carries the invitation
+            // (ProcessOTransactions). These two say the same from the block
+            // before, the only date known when the block is built.
+            data.created_at = previous_block_time;
+            data.expires_at = previous_block_time + INVITE_ANSWER_SECONDS_OFFLINE;
+            data.block_height = height;
+            invitations.push_back(std::move(data));
+        }
+    }
+    return invitations;
+}
+
+std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConsensus::CIdentityUserDB& identity_db,
+                                                                    const CMeasurementDB& measurement_db,
+                                                                    const uint256& previous_block_hash,
+                                                                    int64_t previous_block_time, int height)
+{
+    if (previous_block_time <= 0) return {};
+    std::vector<InvitationDraw> draws;
+    const int64_t from{previous_block_time - MEASUREMENT_TARGET_WINDOW_SECONDS};
+    for (auto& [o_currency, pool] : EligibleMeasurersByCurrency(identity_db, previous_block_time)) {
+        if (!HasFiat(o_currency) || pool.empty()) continue;
+        const std::string fiat{o_currency.substr(1)};
+        const int water{static_cast<int>(measurement_db.GetWaterPricesInRange(fiat, from, previous_block_time).size())};
+        const int rates{static_cast<int>(measurement_db.GetExchangeRatesInRange(o_currency, fiat, from, previous_block_time).size())};
+        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water});
+        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates});
+    }
+    return DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height);
+}
+
+std::vector<CTxOut> InvitationOutputs(const std::vector<OTransactions::CMeasurementInviteData>& invitations)
+{
+    std::vector<CTxOut> outputs;
+    outputs.reserve(invitations.size());
+    for (const auto& invitation : invitations) outputs.emplace_back(0, invitation.ToScript());
+    return outputs;
+}
+
+std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height)
+{
+    if (!OConsensus::g_brightid_db || !g_measurement_db) return {};
+    return InvitationOutputs(BlockInvitations(*OConsensus::g_brightid_db, *g_measurement_db, previous_block_hash, previous_block_time, height));
+}
+
+std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase)
+{
+    std::vector<CTxOut> outputs;
+    for (const CTxOut& output : coinbase.vout) {
+        OTransactions::CMeasurementInviteData data;
+        if (OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, data)) outputs.push_back(output);
+    }
+    return outputs;
+}
+
+bool CheckBlockInvitations(const CBlock& block, const uint256& previous_block_hash, int64_t previous_block_time,
+                           int height, bool recompute, BlockValidationState& state)
+{
+    if (!recompute) return true;
+    if (block.vtx.empty() || !block.vtx[0] || !block.vtx[0]->IsCoinBase()) {
+        if (state.IsValid()) state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-o-invitations-mismatch", "no reward transaction");
+        return false;
+    }
+    const std::vector<CTxOut> expected{ExpectedInvitationOutputs(previous_block_hash, previous_block_time, height)};
+    const std::vector<CTxOut> carried{ReadInvitationOutputs(*block.vtx[0])};
+    if (carried == expected) return true;
+    if (state.IsValid()) {
+        state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-o-invitations-mismatch",
+                      strprintf("invitations in the reward transaction: %d carried, %d expected at height %d",
+                                static_cast<int>(carried.size()), static_cast<int>(expected.size()), height));
+    }
+    return false;
+}
+
+} // namespace OMeasurement

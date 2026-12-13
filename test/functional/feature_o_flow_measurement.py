@@ -18,7 +18,7 @@ from fractions import Fraction
 
 from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
-from o_flow import NO_DOC_CHECK, Flow, data_output_hex, expect, o_state, same_on_all, sign_o_tx
+from o_flow import NO_DOC_CHECK, Flow, block_invitation_list, data_output_hex, expect, o_state, same_on_all, sign_o_tx
 
 
 class OFlowMeasurement(BitcoinTestFramework):
@@ -223,6 +223,21 @@ class OFlowMeasurement(BitcoinTestFramework):
             return "not counted"
         flow.check("WP-09", "a second water price with an invitation that has served is not counted",
                    invitation_serves_once, needs=["WP-08"])
+
+        def drawn_invitation():
+            # Nobody sent this invitation: the block drew the verified user and carries it.
+            tip = a.getblockcount()
+            expect(same_on_all([a, b], lambda n: block_invitation_list(n, tip)) is not None, "the nodes read other invitations")
+            mine = [i for i in block_invitation_list(a, tip) if i["user"] == measurer_pubkey and i["kind"] == 2]
+            expect(len(mine) == 1, f"the last block carries {len(mine)} water price invitations for the verified user, not one")
+            before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            r = wb.submitwaterpricetx("USD", "1510000", mine[0]["id"], "url", "https://example.org/water-drawn", measurer_pubkey)
+            mine_quietly(wb, r["tx_hex"])
+            after = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            expect(after == before + 1, f"the water price sent with the block's invitation was not counted ({before} -> {after})")
+            return f"invitation of block {tip}"
+        flow.check("WP-10", "a water price sent with an invitation that a block drew is counted on both nodes",
+                   drawn_invitation, needs=["WP-09"])
 
         # ---- exchange rate -----------------------------------------------------------------------
         def create_rate():

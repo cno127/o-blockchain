@@ -53,6 +53,27 @@ std::vector<CPubKey> EligibleMeasurers(const OConsensus::CIdentityUserDB& db, co
     return pool;
 }
 
+std::map<std::string, std::vector<CPubKey>> EligibleMeasurersByCurrency(const OConsensus::CIdentityUserDB& db, int64_t block_time)
+{
+    std::map<std::string, std::vector<CPubKey>> pools;
+    for (const auto& [user_key, user] : db.GetAllUsers()) {
+        // The same conditions as EligibleMeasurers, the currency read instead of compared.
+        const size_t colon{user.context_id.find(':')};
+        if (colon == std::string::npos || colon + 1 >= user.context_id.size()) continue;
+        if (!user.IsVerified() || !user.is_active) continue;
+        if (!OConsensus::VerificationRunsAt(user, block_time)) continue;
+        const auto linked{db.GetOAddress(user_key)};
+        if (!linked) continue;
+        const std::vector<unsigned char> bytes{ParseHex(*linked)};
+        if (bytes.size() != CPubKey::COMPRESSED_SIZE && bytes.size() != CPubKey::SIZE) continue;
+        const CPubKey key{bytes.begin(), bytes.end()};
+        if (!key.IsValid()) continue;
+        pools[user.context_id.substr(colon + 1)].push_back(key);
+    }
+    for (auto& [currency, pool] : pools) Canonical(pool);
+    return pools;
+}
+
 uint256 InvitationDrawSeed(const uint256& previous_block_hash, const std::string& o_currency, MeasurementType type, int height)
 {
     HashWriter hasher{};

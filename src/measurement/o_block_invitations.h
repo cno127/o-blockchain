@@ -1,0 +1,125 @@
+// Copyright (c) 2026 The O Blockchain Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_MEASUREMENT_O_BLOCK_INVITATIONS_H
+#define BITCOIN_MEASUREMENT_O_BLOCK_INVITATIONS_H
+
+#include <measurement/measurement_system.h>
+#include <primitives/o_transactions.h>
+#include <primitives/transaction.h>
+#include <pubkey.h>
+#include <uint256.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class BlockValidationState;
+class CBlock;
+
+namespace OConsensus {
+class CIdentityUserDB;
+}
+
+/**
+ * The invitations a block carries (issue #16).
+ *
+ * Decided 13 December 2026: nobody invites. The people asked to measure a
+ * water price or an exchange rate are drawn at random from the pool of
+ * eligible users, and the invitations travel as extra outputs on the miner's
+ * reward transaction, as the mint does. Someone who holds an unanswered
+ * invitation stays in the draw.
+ *
+ * Every node computes the invitations of a block from the state after the
+ * block before (the identity database, the measurements stored, the hash and
+ * the time of that block) and refuses a block whose reward transaction
+ * carries other invitations, more, fewer, or in another order.
+ *
+ * Layout: one output per invitation, value 0, script = the invitation message
+ * (CMeasurementInviteData::ToScript). Order: by O currency code; for one
+ * currency the water price draw, then the exchange rate draw; inside a draw,
+ * the order drawn.
+ *
+ * How many. For one currency and one kind of measurement:
+ *   - the number of measurements wanted in a day is MEASUREMENT_TARGET_PER_DAY;
+ *   - the measurements stored in the 24 hours that end at the block before
+ *     are counted; what is missing is divided by the share of invitations
+ *     expected to be answered (ASSUMED_ANSWERS_PER_100_INVITATIONS);
+ *   - at most INVITATIONS_PER_DRAW, nobody twice in one draw, and at most
+ *     MAX_INVITATIONS_PER_BLOCK in a block, shared equally between the draws.
+ * So invitations go out at every block until the day's number is reached.
+ *
+ * NOT DONE YET: the share answered is a fixed figure. The rule decided is that
+ * the share MEASURED (invitations sent against measurements received, per
+ * currency) sizes the sends once the number has been reached; that needs an
+ * index of the invitations by date.
+ *
+ * The figures below are settings, generous on purpose for a test network and
+ * for the beginning, when blocks carry little else (13 December 2026: "for
+ * testing and at the beginning we need more"). They are not decided amounts.
+ */
+namespace OMeasurement {
+
+class CMeasurementDB;
+
+/** Measurements wanted per currency, per kind of measurement, per day. */
+inline constexpr int MEASUREMENT_TARGET_PER_DAY{200};
+/** The day over which the measurements stored are counted. */
+inline constexpr int64_t MEASUREMENT_TARGET_WINDOW_SECONDS{24 * 60 * 60};
+/** Of 100 invitations, how many are expected to bring a measurement. */
+inline constexpr int ASSUMED_ANSWERS_PER_100_INVITATIONS{50};
+/** Most invitations of one draw (one currency, one kind, one block). */
+inline constexpr int INVITATIONS_PER_DRAW{50};
+/** Most invitations of one block, all currencies and both kinds together.
+ *  An invitation output weighs at most INVITATION_OUTPUT_MAX_WEIGHT, so 1,000
+ *  of them take about a seventh of the weight of a block. */
+inline constexpr int MAX_INVITATIONS_PER_BLOCK{1000};
+inline constexpr int64_t INVITATION_OUTPUT_MAX_WEIGHT{4 * 144};
+
+/** How many invitations a draw wants, before the limits of the pool, of the
+ *  draw and of the block: what is missing of the day's number, divided by the
+ *  share expected to be answered, rounded up. Nothing once it is reached. */
+int InvitationsWanted(int measurements_in_window);
+
+/** One draw: the eligible users of a currency, for one kind of measurement. */
+struct InvitationDraw {
+    std::string o_currency;        //!< "OUSD"
+    MeasurementType type;          //!< WATER_PRICE or EXCHANGE_RATE
+    std::vector<CPubKey> pool;     //!< the eligible users of the currency
+    int measurements_in_window{0}; //!< measurements of this kind stored in the day
+};
+
+/** The invitations of a block from its draws. Pure: reads nothing else. The
+ *  result does not depend on the order the draws are given in. */
+std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
+                                                                        const uint256& previous_block_hash,
+                                                                        int64_t previous_block_time, int height);
+
+/** The invitations of the block at `height`, from the two databases as the
+ *  block before left them. */
+std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConsensus::CIdentityUserDB& identity_db,
+                                                                    const CMeasurementDB& measurement_db,
+                                                                    const uint256& previous_block_hash,
+                                                                    int64_t previous_block_time, int height);
+
+/** The outputs that carry these invitations. */
+std::vector<CTxOut> InvitationOutputs(const std::vector<OTransactions::CMeasurementInviteData>& invitations);
+
+/** The same, from the databases of this node. Nothing when one is missing. */
+std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height);
+
+/** The outputs of a reward transaction that are invitations, in order. */
+std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase);
+
+/** Check the invitations of a block against those this node computes.
+ *
+ *  `recompute` is false for a block this node has already applied (it is read
+ *  again at startup): the state it was checked against is gone, and nothing is
+ *  checked. Returns false with the reason bad-o-invitations-mismatch. */
+bool CheckBlockInvitations(const CBlock& block, const uint256& previous_block_hash, int64_t previous_block_time,
+                           int height, bool recompute, BlockValidationState& state);
+
+} // namespace OMeasurement
+
+#endif // BITCOIN_MEASUREMENT_O_BLOCK_INVITATIONS_H

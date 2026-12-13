@@ -35,6 +35,21 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
     
     // Process all transactions in the block
     for (const auto& tx : block.vtx) {
+        if (tx->IsCoinBase()) {
+            // The reward transaction carries the invitations of the block, one
+            // per output (measurement/o_block_invitations.h). They were checked
+            // against the ones every node computes before the block was
+            // accepted. Nothing else is read from a reward transaction.
+            for (const CTxOut& output : tx->vout) {
+                OTransactions::CMeasurementInviteData invitation;
+                if (!OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, invitation)) continue;
+                // The time to answer runs from this block, whatever the
+                // message says from the block before.
+                invitation.expires_at = block_time + OMeasurement::INVITE_ANSWER_SECONDS_OFFLINE;
+                if (ProcessMeasurementInvite(invitation, *tx, height, block_time)) processed_count++;
+            }
+            continue;
+        }
         if (!OTransactions::IsOTransaction(*tx)) {
             continue;
         }
