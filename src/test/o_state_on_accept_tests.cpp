@@ -97,23 +97,16 @@ struct OStateSetup : public RegTestingSetup {
         return {OConsensus::g_brightid_db->GetStateHash(), OMeasurement::g_measurement_db->GetStateHash()};
     }
 
-    //! A transaction spending the mature coinbase and carrying an invitation for the test user.
-    CMutableTransaction InviteTx(const uint256& invite_id) const
+    //! The identifiers of the invitations a block carries in its reward transaction, in order:
+    //! for the one verified user, a water price invitation then an exchange rate one.
+    std::vector<uint256> InviteIds(const CBlock& block) const
     {
-        OTransactions::CMeasurementInviteData data;
-        data.invite_id = invite_id;
-        data.invited_user = m_user;
-        data.measurement_type = 0x02;
-        data.currency_code = "USD";
-        data.created_at = 1700000000;
-        data.expires_at = 1700000000 + 7 * 24 * 60 * 60;
-        data.block_height = 102;
-        BOOST_REQUIRE(data.IsValid());
-        CMutableTransaction tx;
-        tx.vin.emplace_back(m_spendable);
-        tx.vout.emplace_back(0, data.ToScript());
-        tx.vout.emplace_back(m_spendable_value - 10000, CScript() << OP_TRUE);
-        return tx;
+        std::vector<uint256> ids;
+        for (const CTxOut& output : block.vtx[0]->vout) {
+            OTransactions::CMeasurementInviteData data;
+            if (OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, data)) ids.push_back(data.invite_id);
+        }
+        return ids;
     }
 
     //! A block on the tip holding the given transactions. coinbase_extra > 0 makes the coinbase pay too much.
@@ -152,8 +145,8 @@ BOOST_FIXTURE_TEST_SUITE(o_state_on_accept_tests, OStateSetup)
 // every template) writes nothing.
 BOOST_AUTO_TEST_CASE(test_block_validity_writes_nothing)
 {
-    const uint256 invite_id{uint256::ONE};
-    const auto block{NewBlock({InviteTx(invite_id)})};
+    const auto block{NewBlock({})};
+    const uint256 invite_id{InviteIds(*block).at(0)};
     const auto before{StateHashes()};
     {
         LOCK(cs_main);
@@ -170,8 +163,8 @@ BOOST_AUTO_TEST_CASE(test_block_validity_writes_nothing)
 // coinbase pays too much) writes nothing.
 BOOST_AUTO_TEST_CASE(refused_block_writes_nothing)
 {
-    const uint256 invite_id{uint256::ONE};
-    const auto block{NewBlock({InviteTx(invite_id)}, /*coinbase_extra=*/1000 * COIN)};
+    const auto block{NewBlock({}, /*coinbase_extra=*/1000 * COIN)};
+    const uint256 invite_id{InviteIds(*block).at(0)};
     const auto before{StateHashes()};
     BOOST_REQUIRE(!Submit(block));
     BOOST_CHECK_EQUAL(Height(), 101);
@@ -183,8 +176,8 @@ BOOST_AUTO_TEST_CASE(refused_block_writes_nothing)
 // back exactly as they were.
 BOOST_AUTO_TEST_CASE(connect_then_disconnect_returns_to_start)
 {
-    const uint256 invite_id{uint256::ONE};
-    const auto block{NewBlock({InviteTx(invite_id)})};
+    const auto block{NewBlock({})};
+    const uint256 invite_id{InviteIds(*block).at(0)};
     const auto before{StateHashes()};
 
     BOOST_REQUIRE(Submit(block));
@@ -291,9 +284,9 @@ BOOST_AUTO_TEST_CASE(journal_restores_earlier_values_and_survives_a_second_conne
 // everything it wrote is put back.
 BOOST_AUTO_TEST_CASE(a_block_whose_o_state_cannot_be_undone_stays_and_the_node_stops)
 {
-    const uint256 invite_id{uint256{21}};
     const auto before{StateHashes()};
-    const auto block{NewBlock({InviteTx(invite_id)})};
+    const auto block{NewBlock({})};
+    const uint256 invite_id{InviteIds(*block).at(0)};
     BOOST_REQUIRE(Submit(block));
     BOOST_REQUIRE_EQUAL(Height(), 102);
     BOOST_REQUIRE(OMeasurement::g_measurement_db->ReadInvite(invite_id).has_value());
@@ -400,12 +393,9 @@ BOOST_AUTO_TEST_CASE(an_undo_that_cannot_finish_changes_nothing)
 // same block is connected normally afterwards.
 BOOST_AUTO_TEST_CASE(a_block_whose_o_state_cannot_be_stored_is_not_connected_and_the_node_stops)
 {
-    const uint256 first_id{uint256{31}}, second_id{uint256{32}};
-    const CMutableTransaction first{InviteTx(first_id)};
-    CMutableTransaction second{InviteTx(second_id)};
-    second.vin[0].prevout = COutPoint{first.GetHash(), 1};
-    second.vout[1].nValue -= 10000;
-    const auto block{NewBlock({first, second})};
+    const auto block{NewBlock({})};
+    BOOST_REQUIRE_EQUAL(InviteIds(*block).size(), 2U);
+    const uint256 first_id{InviteIds(*block)[0]}, second_id{InviteIds(*block)[1]};
     const auto before{StateHashes()};
 
     // Stores of a block: the empty journal when it opens, then one per record.
