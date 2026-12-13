@@ -3,6 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <measurement/o_measurement_db.h>
+
+#include <algorithm>
+#include <serialize.h>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include <consensus/o_db_state_hash.h>
 #include <common/args.h>
 #include <logging.h>
@@ -15,6 +22,86 @@ namespace OMeasurement {
 // Global instance (initialized in init.cpp)
 std::unique_ptr<CMeasurementDB> g_measurement_db;
 
+namespace {
+
+/** Key of the range index. Its bytes sort by prefix, then lane (a currency, or
+ *  "from/to" for an exchange rate), then time, then record id: the records of
+ *  one lane in a window of time are next to each other. */
+struct RangeKey {
+    uint8_t prefix{0};
+    std::string lane;
+    uint64_t time{0}; //!< TimeKey() of the record's timestamp
+    uint256 id;
+
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        s << prefix << lane;
+        ser_writedata32be(s, static_cast<uint32_t>(time >> 32));
+        ser_writedata32be(s, static_cast<uint32_t>(time & 0xffffffffULL));
+        s << id;
+    }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        s >> prefix >> lane;
+        const uint64_t high{ser_readdata32be(s)};
+        const uint64_t low{ser_readdata32be(s)};
+        time = (high << 32) | low;
+        s >> id;
+    }
+};
+
+//! A timestamp as an unsigned number in the same order (the sign bit flipped),
+//! written most significant byte first so that byte order is time order.
+uint64_t TimeKey(int64_t timestamp) { return static_cast<uint64_t>(timestamp) ^ (uint64_t{1} << 63); }
+
+RangeKey WaterKey(const WaterPriceMeasurement& m, const uint256& id)
+{
+    return RangeKey{DB_WATER_BY_CURRENCY, m.currency_code, TimeKey(m.timestamp), id};
+}
+
+RangeKey RateKey(const ExchangeRateMeasurement& m, const uint256& id)
+{
+    return RangeKey{DB_EXCHANGE_BY_PAIR, m.from_currency + "/" + m.to_currency, TimeKey(m.timestamp), id};
+}
+
+//! Present once the range index covers every record.
+const std::pair<uint8_t, std::string> RANGE_INDEX_MARKER{DB_MEASUREMENT_VERSION, "range_index_1"};
+
+//! Write a record and its index key; the index key of the record it replaces goes.
+void PutWater(CDBWrapper& db, CDBBatch& batch, const uint256& id, const WaterPriceMeasurement& m)
+{
+    WaterPriceMeasurement old;
+    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) batch.Erase(WaterKey(old, id));
+    batch.Write(std::make_pair(DB_WATER_PRICE, id), m);
+    batch.Write(WaterKey(m, id), uint8_t{1});
+}
+
+void DropWater(CDBWrapper& db, CDBBatch& batch, const uint256& id)
+{
+    WaterPriceMeasurement old;
+    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) batch.Erase(WaterKey(old, id));
+    batch.Erase(std::make_pair(DB_WATER_PRICE, id));
+}
+
+void PutRate(CDBWrapper& db, CDBBatch& batch, const uint256& id, const ExchangeRateMeasurement& m)
+{
+    ExchangeRateMeasurement old;
+    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) batch.Erase(RateKey(old, id));
+    batch.Write(std::make_pair(DB_EXCHANGE_RATE, id), m);
+    batch.Write(RateKey(m, id), uint8_t{1});
+}
+
+void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
+{
+    ExchangeRateMeasurement old;
+    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) batch.Erase(RateKey(old, id));
+    batch.Erase(std::make_pair(DB_EXCHANGE_RATE, id));
+}
+
+} // namespace
+
 CMeasurementDB::CMeasurementDB(size_t cache_size, bool memory_only, bool wipe_data)
 {
     DBParams db_params;
@@ -26,6 +113,7 @@ CMeasurementDB::CMeasurementDB(size_t cache_size, bool memory_only, bool wipe_da
     
     try {
         m_db = std::make_unique<CDBWrapper>(db_params);
+        EnsureRangeIndex();
         LogPrintf("O Measurement DB: Opened database at %s (cache: %d MB, memory_only: %d)\n",
                   fs::PathToString(db_params.path), cache_size / (1024 * 1024), memory_only);
     } catch (const std::exception& e) {
@@ -43,7 +131,7 @@ bool CMeasurementDB::WriteWaterPrice(const uint256& measurement_id, const WaterP
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Write(std::make_pair(DB_WATER_PRICE, measurement_id), measurement);
+    PutWater(*m_db, batch, measurement_id, measurement);
     
     bool success = m_db->WriteBatch(batch, true);
     
@@ -73,6 +161,54 @@ bool CMeasurementDB::HasWaterPrice(const uint256& measurement_id) const
     return m_db->Exists(std::make_pair(DB_WATER_PRICE, measurement_id));
 }
 
+void CMeasurementDB::EnsureRangeIndex()
+{
+    LOCK(m_db_mutex);
+    if (m_db->Exists(RANGE_INDEX_MARKER)) return;
+
+    CDBBatch batch(*m_db);
+    size_t indexed{0};
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(DB_WATER_PRICE); iterator->Valid(); iterator->Next()) {
+        std::pair<uint8_t, uint256> key;
+        if (!iterator->GetKey(key) || key.first != DB_WATER_PRICE) break;
+        WaterPriceMeasurement measurement;
+        if (!iterator->GetValue(measurement)) continue;
+        batch.Write(WaterKey(measurement, key.second), uint8_t{1});
+        ++indexed;
+    }
+    for (iterator->Seek(DB_EXCHANGE_RATE); iterator->Valid(); iterator->Next()) {
+        std::pair<uint8_t, uint256> key;
+        if (!iterator->GetKey(key) || key.first != DB_EXCHANGE_RATE) break;
+        ExchangeRateMeasurement measurement;
+        if (!iterator->GetValue(measurement)) continue;
+        batch.Write(RateKey(measurement, key.second), uint8_t{1});
+        ++indexed;
+    }
+    batch.Write(RANGE_INDEX_MARKER, uint8_t{1});
+    if (!m_db->WriteBatch(batch, true)) {
+        LogPrintf("O Measurement DB: could not write the range index\n");
+        return;
+    }
+    if (indexed > 0) LogPrintf("O Measurement DB: built the range index for %d records\n", indexed);
+}
+
+void CMeasurementDB::DropRangeIndexForTest()
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (const uint8_t prefix : {DB_WATER_BY_CURRENCY, DB_EXCHANGE_BY_PAIR}) {
+        for (iterator->Seek(prefix); iterator->Valid(); iterator->Next()) {
+            RangeKey key;
+            if (!iterator->GetKey(key) || key.prefix != prefix) break;
+            batch.Erase(key);
+        }
+    }
+    batch.Erase(RANGE_INDEX_MARKER);
+    m_db->WriteBatch(batch, true);
+}
+
 uint256 CMeasurementDB::GetStateHash() const
 {
     LOCK(m_db_mutex);
@@ -84,7 +220,7 @@ bool CMeasurementDB::EraseWaterPrice(const uint256& measurement_id)
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Erase(std::make_pair(DB_WATER_PRICE, measurement_id));
+    DropWater(*m_db, batch, measurement_id);
     
     return m_db->WriteBatch(batch, true);
 }
@@ -93,29 +229,39 @@ std::vector<WaterPriceMeasurement> CMeasurementDB::GetWaterPricesInRange(
     const std::string& currency, int64_t start_time, int64_t end_time) const
 {
     LOCK(m_db_mutex);
-    
-    std::vector<WaterPriceMeasurement> measurements;
+
+    // Through the range index: only the records of this currency in this
+    // window are read. (It used to read and decode every water price of every
+    // currency, for every currency, at every block.)
+    std::vector<std::pair<uint256, WaterPriceMeasurement>> found;
+    const uint64_t last{TimeKey(end_time)};
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
-    
-    for (iterator->Seek(DB_WATER_PRICE); iterator->Valid(); iterator->Next()) {
-        std::pair<uint8_t, uint256> key;
-        if (!iterator->GetKey(key) || key.first != DB_WATER_PRICE) {
+    for (iterator->Seek(RangeKey{DB_WATER_BY_CURRENCY, currency, TimeKey(start_time), uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        if (!iterator->GetKey(key) || key.prefix != DB_WATER_BY_CURRENCY || key.lane != currency || key.time > last) {
             break;
         }
-        
         WaterPriceMeasurement measurement;
-        if (iterator->GetValue(measurement)) {
-            if (measurement.currency_code == currency &&
-                measurement.timestamp >= start_time &&
-                measurement.timestamp <= end_time) {
-                measurements.push_back(measurement);
-            }
+        if (!m_db->Read(std::make_pair(DB_WATER_PRICE, key.id), measurement)) continue;
+        ++m_range_records_read;
+        if (measurement.currency_code == currency &&
+            measurement.timestamp >= start_time &&
+            measurement.timestamp <= end_time) {
+            found.emplace_back(key.id, std::move(measurement));
         }
     }
-    
+
+    // In the order of the record ids, the order this query has always answered
+    // in: an average is a sum of floating point numbers, its last digits depend
+    // on the order.
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<WaterPriceMeasurement> measurements;
+    measurements.reserve(found.size());
+    for (auto& [id, measurement] : found) measurements.push_back(std::move(measurement));
+
     LogDebug(BCLog::NET, "O Measurement DB: Retrieved %d water prices for %s (%d-%d)\n",
              measurements.size(), currency, start_time, end_time);
-    
+
     return measurements;
 }
 
@@ -134,7 +280,7 @@ bool CMeasurementDB::WriteExchangeRate(const uint256& measurement_id, const Exch
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Write(std::make_pair(DB_EXCHANGE_RATE, measurement_id), measurement);
+    PutRate(*m_db, batch, measurement_id, measurement);
     
     bool success = m_db->WriteBatch(batch, true);
     
@@ -170,7 +316,7 @@ bool CMeasurementDB::EraseExchangeRate(const uint256& measurement_id)
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Erase(std::make_pair(DB_EXCHANGE_RATE, measurement_id));
+    DropRate(*m_db, batch, measurement_id);
     
     return m_db->WriteBatch(batch, true);
 }
@@ -180,30 +326,36 @@ std::vector<ExchangeRateMeasurement> CMeasurementDB::GetExchangeRatesInRange(
     int64_t start_time, int64_t end_time) const
 {
     LOCK(m_db_mutex);
-    
-    std::vector<ExchangeRateMeasurement> measurements;
+
+    // Through the range index, as GetWaterPricesInRange.
+    std::vector<std::pair<uint256, ExchangeRateMeasurement>> found;
+    const std::string lane{from_currency + "/" + to_currency};
+    const uint64_t last{TimeKey(end_time)};
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
-    
-    for (iterator->Seek(DB_EXCHANGE_RATE); iterator->Valid(); iterator->Next()) {
-        std::pair<uint8_t, uint256> key;
-        if (!iterator->GetKey(key) || key.first != DB_EXCHANGE_RATE) {
+    for (iterator->Seek(RangeKey{DB_EXCHANGE_BY_PAIR, lane, TimeKey(start_time), uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        if (!iterator->GetKey(key) || key.prefix != DB_EXCHANGE_BY_PAIR || key.lane != lane || key.time > last) {
             break;
         }
-        
         ExchangeRateMeasurement measurement;
-        if (iterator->GetValue(measurement)) {
-            if (measurement.from_currency == from_currency &&
-                measurement.to_currency == to_currency &&
-                measurement.timestamp >= start_time &&
-                measurement.timestamp <= end_time) {
-                measurements.push_back(measurement);
-            }
+        if (!m_db->Read(std::make_pair(DB_EXCHANGE_RATE, key.id), measurement)) continue;
+        ++m_range_records_read;
+        if (measurement.from_currency == from_currency &&
+            measurement.to_currency == to_currency &&
+            measurement.timestamp >= start_time &&
+            measurement.timestamp <= end_time) {
+            found.emplace_back(key.id, std::move(measurement));
         }
     }
-    
+
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<ExchangeRateMeasurement> measurements;
+    measurements.reserve(found.size());
+    for (auto& [id, measurement] : found) measurements.push_back(std::move(measurement));
+
     LogDebug(BCLog::NET, "O Measurement DB: Retrieved %d exchange rates for %s/%s\n",
              measurements.size(), from_currency, to_currency);
-    
+
     return measurements;
 }
 
@@ -518,7 +670,7 @@ bool CMeasurementDB::BatchWriteWaterPrices(const std::vector<std::pair<uint256, 
     CDBBatch db_batch(*m_db);
     
     for (const auto& [id, measurement] : batch) {
-        db_batch.Write(std::make_pair(DB_WATER_PRICE, id), measurement);
+        PutWater(*m_db, db_batch, id, measurement);
     }
     
     bool success = m_db->WriteBatch(db_batch, true);
@@ -537,7 +689,7 @@ bool CMeasurementDB::BatchWriteExchangeRates(const std::vector<std::pair<uint256
     CDBBatch db_batch(*m_db);
     
     for (const auto& [id, measurement] : batch) {
-        db_batch.Write(std::make_pair(DB_EXCHANGE_RATE, id), measurement);
+        PutRate(*m_db, db_batch, id, measurement);
     }
     
     bool success = m_db->WriteBatch(db_batch, true);
@@ -788,6 +940,7 @@ bool CMeasurementDB::PruneOldMeasurements(int64_t cutoff_timestamp)
         
         WaterPriceMeasurement measurement;
         if (iterator->GetValue(measurement) && measurement.timestamp < cutoff_timestamp) {
+            batch.Erase(WaterKey(measurement, key.second));
             batch.Erase(std::make_pair(DB_WATER_PRICE, key.second));
             pruned_water++;
         }
@@ -802,6 +955,7 @@ bool CMeasurementDB::PruneOldMeasurements(int64_t cutoff_timestamp)
         
         ExchangeRateMeasurement measurement;
         if (iterator->GetValue(measurement) && measurement.timestamp < cutoff_timestamp) {
+            batch.Erase(RateKey(measurement, key.second));
             batch.Erase(std::make_pair(DB_EXCHANGE_RATE, key.second));
             pruned_exchange++;
         }
