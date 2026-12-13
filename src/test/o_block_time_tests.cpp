@@ -388,4 +388,75 @@ BOOST_AUTO_TEST_CASE(computing_the_expected_payments_changes_nothing)
     BOOST_CHECK_EQUAL(g_stabilization_mining.GetStatistics().total_recipients, 0);
 }
 
+// An invitation is for one kind of measurement and, when it names a currency,
+// for that currency. (Only the invited user, the expiry and "used" were
+// checked: an invitation drawn for one currency let its holder submit a water
+// price for any other, or an exchange rate.)
+BOOST_AUTO_TEST_CASE(an_invitation_covers_one_kind_and_one_currency)
+{
+    const int64_t expires{TipTime() + DAY};
+    const uint256 invite_id{uint256{7}};
+    StoreInvite(invite_id, m_user, expires); // a water price in USD
+
+    // A water price in another currency: refused, nothing stored.
+    auto euro{Water(invite_id, m_user, expires - 50)};
+    euro.currency_code = "EUR";
+    BOOST_REQUIRE(euro.IsValid());
+    BOOST_CHECK(!OConsensus::ProcessWaterPriceMeasurement(euro, CTransaction{Carry(euro.ToScript())}, 102, expires));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(euro.GetHash()).has_value());
+
+    // An exchange rate under a water price invitation: refused, nothing stored.
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1500000;
+    rate.measurer = m_user;
+    rate.timestamp = expires - 50;
+    rate.invite_id = invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    rate.signature = {0x01};
+    BOOST_REQUIRE(rate.IsValid());
+    const size_t rates_before{OMeasurement::g_measurement_db->GetExchangeRateCount()};
+    BOOST_CHECK(!OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, expires));
+    BOOST_CHECK_EQUAL(OMeasurement::g_measurement_db->GetExchangeRateCount(), rates_before);
+
+    // What the invitation was made for: accepted.
+    const auto dollar{Water(invite_id, m_user, expires - 50)};
+    BOOST_CHECK(OConsensus::ProcessWaterPriceMeasurement(dollar, CTransaction{Carry(dollar.ToScript())}, 102, expires));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(dollar.GetHash()).has_value());
+
+    // An exchange rate invitation for the dollar covers OUSD -> USD, the O
+    // currency and its fiat currency being one lane.
+    OMeasurement::MeasurementInvite for_rate;
+    for_rate.invite_id = uint256{8};
+    for_rate.invited_user = m_user;
+    for_rate.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
+    for_rate.currency_code = "USD";
+    for_rate.created_at = expires - 7 * DAY;
+    for_rate.expires_at = expires;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(for_rate.invite_id, for_rate));
+    rate.invite_id = for_rate.invite_id;
+    BOOST_CHECK(OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, expires));
+    BOOST_CHECK_EQUAL(OMeasurement::g_measurement_db->GetExchangeRateCount(), rates_before + 1);
+}
+
+// A litre of water costs thousands of units in many currencies (about 5,000
+// rupiah, 10,000 dong, 50,000 Lebanese pounds). The limit on a carried price
+// was 1,000 fiat units: no price could ever be submitted for them.
+BOOST_AUTO_TEST_CASE(a_water_price_of_thousands_of_fiat_units_is_valid)
+{
+    auto water{Water(uint256{9}, m_user, TipTime())};
+    water.currency_code = "IDR";
+    water.price = 5'000 * int64_t{1'000'000}; // 5,000 rupiah, in millionths
+    BOOST_CHECK(water.IsValid());
+    water.currency_code = "LBP";
+    water.price = 50'000 * int64_t{1'000'000};
+    BOOST_CHECK(water.IsValid());
+    // Still refused: nothing, a negative price.
+    water.price = 0;
+    BOOST_CHECK(!water.IsValid());
+    water.price = -1;
+    BOOST_CHECK(!water.IsValid());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
