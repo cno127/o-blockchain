@@ -146,7 +146,8 @@ CAmount StabilizationMining::CalculateStabilizationCoins(const CBlock& block, in
     for (const auto& currency : GetUnstableCurrencies()) {
         auto info = GetStabilityStatus(currency);
         if (info.has_value() && MeetsInstabilityThreshold(info.value(), height)) {
-            total_coins += CalculateCoinsForCurrency(currency, block, height);
+            const CAmount coins{CalculateCoinsForCurrency(currency, block, height)};
+            total_coins = coins > MAX_BLOCK_MINT - total_coins ? MAX_BLOCK_MINT : total_coins + coins;
         }
     }
     return total_coins;
@@ -225,7 +226,7 @@ int StabilizationMining::CalculateOptimalRecipientCount(CAmount total_coins) con
     // Goal: Many recipients with smaller amounts (max 100 O each)
     
     // Base calculation: 1 recipient per 100 O (1.00 OUSD) to ensure many recipients
-    int base_recipients = static_cast<int>(total_coins / 100);
+    int base_recipients = static_cast<int>(std::min<CAmount>(total_coins / 100, 50000)); // the amount has no limit: bound it before narrowing
     
     // Apply reasonable bounds
     int min_recipients = 10;   // At least 10 recipients (minimum distribution)
@@ -318,10 +319,20 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         
         CAmount currency_coins = CalculateCoinsForCurrency(currency, block, height);
         if (currency_coins == 0) continue;
+        // No limit on the amount (decided 13 December 2026) but what the block
+        // can carry, MAX_BLOCK_MINT, shared equally between the currencies
+        // that cause a mint in this block.
+        currency_coins = std::min(currency_coins, MAX_BLOCK_MINT / minting_currencies);
         
         // Calculate number of recipients based on economic need
         // More recipients for larger stabilization amounts
         int recipient_count = std::min(CalculateOptimalRecipientCount(currency_coins), recipients_per_currency);
+        // A payment holds at most MAX_MONEY, so `full_payments` of that size
+        // are needed whoever receives them, and each recipient adds at most
+        // one more. The recipients are as many as still fit in this
+        // currency's part of the block, one at least.
+        const int full_payments{static_cast<int>(currency_coins / MAX_MONEY)};
+        recipient_count = std::max(1, std::min(recipient_count, recipients_per_currency - full_payments));
         // Deterministic, consensus-derived seed: every node must draw the SAME
         // recipients or the regenerated stabilization txs won't match.
         HashWriter seed_hasher{};
@@ -345,11 +356,14 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
         // When multi-currency transactions are fully integrated, this should use
         // CMultiCurrencyTxOut with the appropriate currency_id.
         for (size_t i = 0; i < recipients.size(); ++i) {
-            CScript reward_script = GetScriptForDestination(PKHash(recipients[i]));
-            CTxOut output;
-            output.nValue = shares[i];
-            output.scriptPubKey = reward_script;
-            mtx.vout.push_back(output);
+            const CScript reward_script = GetScriptForDestination(PKHash(recipients[i]));
+            // A share above MAX_MONEY: several payments to the same recipient.
+            CAmount left{shares[i]};
+            while (left > MAX_MONEY) {
+                mtx.vout.emplace_back(MAX_MONEY, reward_script);
+                left -= MAX_MONEY;
+            }
+            mtx.vout.emplace_back(left, reward_script);
         }
         
         CTransaction tx(mtx);

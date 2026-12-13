@@ -21,6 +21,13 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
     }
 
     // Check for negative or overflow output values (see CVE-2010-5139)
+    // O Blockchain: the reward transaction carries the block's mint, whose
+    // amount has no limit but the number format (consensus/amount.h). Each of
+    // its outputs stays under MAX_MONEY; their total may reach
+    // MAX_REWARD_TX_TOTAL. What the outputs may be is checked when the block
+    // is connected: the mint must be the one every node computes, and the
+    // miner's own outputs must not exceed fees + subsidy.
+    const CAmount max_total{tx.IsCoinBase() ? MAX_REWARD_TX_TOTAL : MAX_MONEY};
     CAmount nValueOut = 0;
     for (const auto& txout : tx.vout)
     {
@@ -28,8 +35,8 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-vout-negative");
         if (txout.nValue > MAX_MONEY)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-vout-toolarge");
-        nValueOut += txout.nValue;
-        if (!MoneyRange(nValueOut))
+        nValueOut += txout.nValue; // at most max_total + MAX_MONEY: inside the 64-bit range
+        if (nValueOut < 0 || nValueOut > max_total)
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-txouttotal-toolarge");
     }
 

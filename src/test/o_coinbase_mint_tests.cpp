@@ -23,6 +23,7 @@
 #include <consensus/o_coinbase_mint.h>
 #include <consensus/stabilization_consensus.h>
 #include <consensus/stabilization_mining.h>
+#include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <key.h>
@@ -44,6 +45,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -720,9 +722,54 @@ BOOST_AUTO_TEST_CASE(a_large_reward_transaction_without_its_mint_is_refused)
     const auto inflated{Changed(*plain, [](CMutableTransaction& coinbase) {
         for (int i = 0; i < 3; ++i) coinbase.vout.emplace_back(MAX_MONEY, MINER);
     })};
-    BOOST_CHECK(Verdict(*inflated) != "");
+    BOOST_CHECK_EQUAL(Verdict(*inflated), "bad-cb-amount"); // before the change: refused earlier, as badly formed
     BOOST_CHECK(!Submit(inflated));
     BOOST_CHECK_EQUAL(Height(), 3);
+}
+
+// The inherited limit still holds everywhere else: for an ordinary
+// transaction and for each output of a reward transaction. The reward
+// transaction itself stops at what a block's mint may reach plus the room of
+// one ordinary amount for the miner.
+BOOST_AUTO_TEST_CASE(the_inherited_limit_holds_everywhere_else)
+{
+    const auto reason{[](const CMutableTransaction& tx) {
+        TxValidationState state;
+        return CheckTransaction(CTransaction{tx}, state) ? std::string{} : state.GetRejectReason();
+    }};
+    CMutableTransaction ordinary;
+    ordinary.vin.emplace_back(COutPoint{Txid::FromUint256(uint256{1}), 0});
+    ordinary.vout.emplace_back(MAX_MONEY, PAY_A);
+    BOOST_CHECK_EQUAL(reason(ordinary), "");
+    BOOST_CHECK_EQUAL(CTransaction{ordinary}.GetValueOut(), MAX_MONEY);
+    ordinary.vout.emplace_back(1, PAY_A);
+    BOOST_CHECK_EQUAL(reason(ordinary), "bad-txns-txouttotal-toolarge");
+    BOOST_CHECK_THROW(CTransaction{ordinary}.GetValueOut(), std::runtime_error);
+
+    CMutableTransaction reward;
+    reward.vin.emplace_back(COutPoint{});
+    reward.vin[0].scriptSig = CScript() << 5 << OP_0;
+    reward.vout.emplace_back(MAX_MONEY + 1, PAY_A);
+    BOOST_REQUIRE(CTransaction{reward}.IsCoinBase());
+    BOOST_CHECK_EQUAL(reason(reward), "bad-txns-vout-toolarge");
+    BOOST_CHECK_THROW(CTransaction{reward}.GetValueOut(), std::runtime_error);
+    // 4,286 outputs of 21 trillion O are under the total a reward transaction may reach; 4,287 are above it.
+    reward.vout.assign(4286, CTxOut{MAX_MONEY, PAY_A});
+    BOOST_CHECK_EQUAL(reason(reward), "");
+    BOOST_CHECK_EQUAL(CTransaction{reward}.GetValueOut(), 4286 * MAX_MONEY);
+    reward.vout.emplace_back(MAX_MONEY, PAY_A);
+    BOOST_CHECK_EQUAL(reason(reward), "bad-txns-txouttotal-toolarge");
+    BOOST_CHECK_THROW(CTransaction{reward}.GetValueOut(), std::runtime_error);
+
+    // A mint read from the outputs: at the ceiling it is well formed, one unit above it is not.
+    std::vector<CTxOut> vout{CTxOut{700, MINER}, CTxOut{0, MintMarkerScript("OEUR", 4286)}};
+    for (int i = 0; i < 4285; ++i) vout.emplace_back(MAX_MONEY, PAY_A);
+    vout.emplace_back(BLOCK_MINT_CEILING - 4285 * MAX_MONEY, PAY_A);
+    const CoinbaseMint at_ceiling{ReadCoinbaseMint(vout)};
+    BOOST_CHECK(at_ceiling.well_formed);
+    BOOST_CHECK_EQUAL(at_ceiling.total, BLOCK_MINT_CEILING);
+    vout.back().nValue += 1;
+    BOOST_CHECK(!ReadCoinbaseMint(vout).well_formed);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

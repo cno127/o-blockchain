@@ -97,13 +97,16 @@ CTransaction::CTransaction(CMutableTransaction&& tx) : vin(std::move(tx.vin)), v
 
 CAmount CTransaction::GetValueOut() const
 {
+    // O Blockchain: a reward transaction carries the block's mint and may
+    // total MAX_REWARD_TX_TOTAL (consensus/amount.h); each output stays under MAX_MONEY.
+    const CAmount max_total{IsCoinBase() ? MAX_REWARD_TX_TOTAL : MAX_MONEY};
     CAmount nValueOut = 0;
     for (const auto& tx_out : vout) {
-        if (!MoneyRange(tx_out.nValue) || !MoneyRange(nValueOut + tx_out.nValue))
+        if (!MoneyRange(tx_out.nValue) || tx_out.nValue > max_total - nValueOut)
             throw std::runtime_error(std::string(__func__) + ": value out of range");
         nValueOut += tx_out.nValue;
     }
-    assert(MoneyRange(nValueOut));
+    assert(nValueOut >= 0 && nValueOut <= max_total);
     return nValueOut;
 }
 

@@ -100,11 +100,14 @@ CoinbaseMint ReadCoinbaseMint(const std::vector<CTxOut>& vout)
                 mint.well_formed = false;
                 return mint;
             }
-            mint.total += vout[j].nValue;
-            if (!MoneyRange(mint.total)) {
+            // The amount of a mint has no limit but the number format: each
+            // payment is an ordinary output (MAX_MONEY at most, checked above),
+            // their total at most MAX_BLOCK_MINT.
+            if (vout[j].nValue > MAX_BLOCK_MINT - mint.total) {
                 mint.well_formed = false;
                 return mint;
             }
+            mint.total += vout[j].nValue;
             mint.outputs.push_back(vout[j]);
             mint.is_mint[j] = true;
         }

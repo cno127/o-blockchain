@@ -21,6 +21,7 @@
 #include <util/transaction_identifier.h>
 #include <wallet/receive.h>
 #include <wallet/test/util.h>
+#include <wallet/transaction.h>
 #include <wallet/types.h>
 #include <wallet/wallet.h>
 
@@ -52,9 +53,18 @@ BOOST_AUTO_TEST_CASE(a_mint_paid_in_several_outputs_is_credited_whole)
     CAmount credit{0};
     BOOST_CHECK_NO_THROW(credit = TxGetCredit(keystore, tx, ISMINE_SPENDABLE));
     BOOST_CHECK_EQUAL(credit, 3 * MAX_MONEY);
-    // The same total where the wallet counts outputs to its own unlabelled keys (the desktop wallet's view).
+    BOOST_CHECK_EQUAL(TxGetChange(keystore, tx), 0); // a labelled receiving address: not what the wallet calls change
+
+    // The desktop wallet also adds up, as "change", the outputs to keys of its
+    // own that have no address: a reward paid straight to a public key.
+    CKey bare;
+    bare.MakeNewKey(true);
+    CWallet bare_wallet(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CreateDescriptor(bare_wallet, "pk(" + EncodeSecret(bare) + ")", true);
+    CMutableTransaction to_key{reward};
+    for (size_t i = 1; i < to_key.vout.size(); ++i) to_key.vout[i].scriptPubKey = GetScriptForRawPubKey(bare.GetPubKey());
     CAmount change{0};
-    BOOST_CHECK_NO_THROW(change = TxGetChange(keystore, tx));
+    BOOST_CHECK_NO_THROW(change = TxGetChange(bare_wallet, CTransaction{to_key}));
     BOOST_CHECK_EQUAL(change, 3 * MAX_MONEY);
 
     // An ordinary transaction keeps the inherited limit.
@@ -62,6 +72,31 @@ BOOST_AUTO_TEST_CASE(a_mint_paid_in_several_outputs_is_credited_whole)
     ordinary.vin[0].prevout = COutPoint{Txid::FromUint256(uint256{1}), 0};
     BOOST_REQUIRE(!CTransaction{ordinary}.IsCoinBase());
     BOOST_CHECK_THROW(TxGetCredit(keystore, CTransaction{ordinary}, ISMINE_SPENDABLE), std::runtime_error);
+}
+
+// The same reward once it is in a block and old enough to be spent: the wallet counts it whole as available.
+BOOST_FIXTURE_TEST_CASE(a_mature_mint_paid_in_several_outputs_is_available_whole, RegTestingSetup)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    CWallet keystore(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    CreateDescriptor(keystore, "pkh(" + EncodeSecret(key) + ")", true);
+    const CScript mine{GetScriptForDestination(PKHash(key.GetPubKey()))};
+
+    CMutableTransaction reward;
+    reward.vin.emplace_back(COutPoint{});
+    reward.vin[0].scriptSig = CScript() << 5 << OP_0;
+    reward.vout.emplace_back(70'000, CScript() << OP_TRUE);
+    for (int i = 0; i < 3; ++i) reward.vout.emplace_back(MAX_MONEY, mine);
+
+    LOCK(keystore.cs_wallet);
+    keystore.SetLastBlockProcessed(200, uint256{2}); // the reward is in block 5: 196 blocks deep
+    const CWalletTx wtx{MakeTransactionRef(reward), TxStateConfirmed{uint256{1}, 5, 0}};
+    BOOST_REQUIRE(wtx.IsCoinBase());
+    BOOST_REQUIRE(!keystore.IsTxImmatureCoinBase(wtx));
+    CAmount available{0};
+    BOOST_CHECK_NO_THROW(available = CachedTxGetAvailableCredit(keystore, wtx));
+    BOOST_CHECK_EQUAL(available, 3 * MAX_MONEY);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

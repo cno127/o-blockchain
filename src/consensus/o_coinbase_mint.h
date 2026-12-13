@@ -49,8 +49,14 @@ namespace OConsensus {
  *  20,000 payments would already fill a block. 5,000 take a sixth of the
  *  weight and a quarter of the signature operations, and leave the rest to
  *  transactions. When several currencies cause a mint in the same block the
- *  number is shared equally between them. The AMOUNT of a mint is not
- *  limited by this: the formula is paid in full, to fewer recipients. */
+ *  number is shared equally between them.
+ *
+ *  The AMOUNT of a mint has no limit (decided 13 December 2026). A payment is
+ *  an ordinary output and holds at most MAX_MONEY (21 trillion O), so a share
+ *  above that is paid as several payments to the same recipient, and the
+ *  recipients are fewer so that the payments still fit. What a block can carry
+ *  is then MAX_BLOCK_MINT (90 quadrillion O, the 64-bit number format), shared
+ *  equally between the currencies that cause a mint in that block. */
 inline constexpr int MINT_OUTPUTS_PER_BLOCK{5000};
 
 /** Most currency groups one mint may hold (one per currency; 142 exist). */
