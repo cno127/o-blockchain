@@ -192,10 +192,18 @@ bool ProcessMeasurementInvite(
  * 
  * @param invite_id The invitation ID
  * @param measurer The public key of the measurer
+ * @param type The kind of measurement submitted: the invitation must be for that kind
+ * @param currency The currency measured: when the invitation names a currency, it must be this one
+ * @param other_currency For an exchange rate, the second currency of the pair (or empty)
  * @param block_time Time of the block: the invitation must not have expired by then
- * @return true if invitation is valid and not expired
+ * @return true if the invitation covers this measurement and has not expired
+ *
+ * An O currency and its fiat currency are one lane: an invitation for "USD"
+ * covers "USD" and "OUSD".
  */
-bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer, int64_t block_time);
+bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
+                                   OMeasurement::MeasurementType type, const std::string& currency,
+                                   const std::string& other_currency, int64_t block_time);
 
 /**
  * Validate water price proof

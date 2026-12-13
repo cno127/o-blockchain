@@ -131,7 +131,7 @@ bool CWaterPriceMeasurementData::IsValid() const {
         return false;
     }
     
-    if (price <= 0 || price > 1000000000) {  // Max $1000 per liter (anti-spam)
+    if (price <= 0 || price > MAX_PRICE) {
         return false;
     }
     
