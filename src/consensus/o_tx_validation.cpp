@@ -283,7 +283,13 @@ bool ProcessWaterPriceMeasurement(
         return false;
     }
     
-    // TODO: Validate signature
+    // The measurement is signed by the invited user: the key it names, over
+    // every field of the message. (An invitation and the key of its user are
+    // public in the block that carries them.)
+    if (!data.measurer.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: water price not signed by the measurer it names\n");
+        return false;
+    }
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
@@ -337,7 +343,12 @@ bool ProcessExchangeRateMeasurement(
     }
     
     // TODO: Validate proof data
-    // TODO: Validate signature
+
+    // Signed by the invited user: the key the measurement names, over every field of the message.
+    if (!data.measurer.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: exchange rate not signed by the measurer it names\n");
+        return false;
+    }
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
@@ -566,11 +577,12 @@ bool ProcessMeasurementValidation(
         return false;
     }
     
-    // TODO: Validate signature
-    // if (!ValidateUserSignature(data)) {
-    //     LogPrintf("O Validation: Invalid validator signature\n");
-    //     return false;
-    // }
+    // Signed by the validator: the key the validation names, over every field
+    // of the message (the measurement, the yes or no, the date, the notes).
+    if (!data.validator.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: validation not signed by the validator it names\n");
+        return false;
+    }
     
     // Store validation in measurement database
     if (!OMeasurement::g_measurement_db) {
