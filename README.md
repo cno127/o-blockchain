@@ -65,7 +65,7 @@ Each line is checked by a test that runs in CI, except the one that says
 otherwise.
 
 - **Build and tests**: Linux build with CMake; CI builds every pull request and
-  runs the unit tests and five O functional tests on a local test network
+  runs the unit tests and six O functional tests on a local test network
   (regtest). CI is green when no test fails outside a tracked list of known
   failures (49 of 169 unit-test programs today, about 30 of them for one cause:
   the mainnet genesis block is not mined). A new failure turns it red.
@@ -119,10 +119,11 @@ The first two keep the measurement loop from running; start there.
   decided (random draw from the eligible users, payment once validated, one
   "no" discards). Coded: every block carries the invitations it draws from
   the eligible users, on the miner's reward transaction, and a block that
-  carries others is refused; an invitation serves once and is answered within
-  24 hours online or 72 hours offline. Not coded: an invitation sent by an
-  ordinary transaction is still accepted, the numbers sent are fixed settings,
-  and no measurement is paid.
+  carries others is refused; nobody else invites (an invitation sent by an
+  ordinary transaction is not accepted, and no command builds one); an
+  invitation serves once and is answered within 24 hours online or 72 hours
+  offline. Not coded: the numbers sent are fixed settings, and no measurement
+  is paid.
 - **A measurement is accepted without being checked**
   ([#19](https://github.com/cno127/o-blockchain/issues/19)): no signature
   check, stored as validated at once, a validator's yes or no is never read.
