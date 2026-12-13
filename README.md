@@ -61,19 +61,34 @@ several of its findings are fixed since, the list below is the current one.
 
 ### What works today
 
-Each line but the last is checked by a test that runs in CI.
+Each line is checked by a test that runs in CI, except the one that says
+otherwise.
 
 - **Build and tests**: Linux build with CMake; CI builds every pull request and
-  runs the unit tests and the O functional tests on a local test network
+  runs the unit tests and five O functional tests on a local test network
   (regtest). CI is green when no test fails outside a tracked list of known
-  failures (50 of 161 unit-test programs today, about 30 of them for one cause:
+  failures (49 of 166 unit-test programs today, about 30 of them for one cause:
   the mainnet genesis block is not mined). A new failure turns it red.
-- **O messages reach the chain**: a user verification, a water price, an
-  exchange rate, a validation or an invitation is signed by the wallet,
-  relayed, mined, and read by the other nodes.
+- **O messages have a fixed form**: a user verification, a water price, an
+  exchange rate, a validation and an invitation are written and read back the
+  same, and signed in the form the node checks.
+- **A user can be verified on a test network**: the node accepts identity
+  provider keys given at start-up (`-otestidentityprovider`), on test networks
+  only; a main network node refuses the option.
+- **The measurement flow walks end to end on two nodes**: verification,
+  invitation, water price, exchange rate, validation, each signed by a wallet,
+  relayed, mined and read by the other node. *This one is checked by the flow
+  tests, which are run by hand, not by CI.*
+- **A stabilization mint travels in a block**: its amount is the gap between
+  the theoretical and the measured rate, as a percentage, times the volume; it
+  is carried as extra outputs on the miner's reward transaction; every node
+  refuses a block that carries another mint than the one it computes.
+- **The rate between two O currencies** is the ratio of their water prices,
+  with no fiat exchange rate.
 - **O state follows the chain**: the identity and measurement databases are
   written when a block joins the chain and undone when it leaves; a refused
-  block writes nothing.
+  block writes nothing; a node that cannot store or undo a block's records
+  stops. Dates are judged by the time of the block, never by a node's clock.
 - **Network-agreed random draws** (who receives a stabilization payment, who
   endorses) are seeded from block data, so every node draws the same names.
 - **Keys can change algorithm**: every O public key carries an algorithm byte,
@@ -87,30 +102,32 @@ Each line but the last is checked by a test that runs in CI.
   (`src/o_basic_income/`, `src/o_restoration/`): the rules of the articles
   written as tested functions. No node code calls them. **No coin is created.**
 - **A test environment** (`contrib/o-testenv/`): one script builds the node
-  without root, one script walks the O flows step by step on 2 to 4 nodes and
-  writes a report of what passes, what fails for a known cause, and what is new.
+  without root, one walks the O flows step by step on 2 to 4 nodes and writes
+  a report, one signs user verifications as the identity provider of a test
+  network.
 
 ### What does not work
 
-The first two stop the whole flow; start there.
+The first two keep the measurement loop from running; start there.
 
-- **No user can be verified on a test network.** A verification needs the
-  signature of an identity provider, and no provider exists
-  ([#55](https://github.com/cno127/o-blockchain/issues/55)). So invitations,
-  measurements and validations are refused after it. Who the real providers
-  are is not decided.
-- **No stabilization payment can be put in a block.** The protocol's own
-  payments have no input, and a transaction without input is refused
-  ([#16](https://github.com/cno127/o-blockchain/issues/16)). No mint has ever
-  happened in a test. Basic income and restoration payments would use the same
-  carriage.
-- **A measurement is stored without checking its signature**
-  ([#19](https://github.com/cno127/o-blockchain/issues/19)).
-- **The size of a mint is computed in floating point**
-  ([#6](https://github.com/cno127/o-blockchain/issues/6)).
-- **Every amount on Layer 1 is still a single-currency amount**: the
+- **Nobody is invited by the protocol and nobody is paid for measuring**
+  ([#16](https://github.com/cno127/o-blockchain/issues/16)). The rules are
+  decided (random draw from the eligible users, payment once validated, one
+  "no" discards). The code accepts an invitation from anybody, creates none
+  itself, and pays no measurement.
+- **A measurement is accepted without being checked**
+  ([#19](https://github.com/cno127/o-blockchain/issues/19)): no signature
+  check, stored as validated at once, a validator's yes or no is never read.
+- **The volume a mint is sized with is a placeholder**, the same for every
+  currency: every amount on Layer 1 is still a single-currency amount, the
   multi-currency output type exists and is not used
   ([#8](https://github.com/cno127/o-blockchain/issues/8)).
+- **The size of a mint is computed in floating point**
+  ([#6](https://github.com/cno127/o-blockchain/issues/6)).
+- **A mint is tested on one node only**: no test with several nodes goes
+  through one ([#3](https://github.com/cno127/o-blockchain/issues/3)).
+- **Who the real identity providers are is not decided.** A test network has
+  its own; a real network has none.
 
 ### Open issues (help wanted)
 
@@ -118,15 +135,14 @@ Each one has code pointers and a concrete deliverable. Claim one by commenting.
 
 | Issue | Problem | State |
 |-------|---------|-------|
-| [#55](https://github.com/cno127/o-blockchain/issues/55) | No identity provider on test networks: no user can be verified | ready, testing |
-| [#16](https://github.com/cno127/o-blockchain/issues/16) | The protocol's own payments cannot be put in a block | consensus-critical, waits on a decision |
-| [#19](https://github.com/cno127/o-blockchain/issues/19) | Measurements stored without a signature check | ready |
+| [#16](https://github.com/cno127/o-blockchain/issues/16) | Invitations and measurement rewards: rules decided, not coded (the mint's carriage is done) | consensus-critical, amounts wait on a decision |
+| [#19](https://github.com/cno127/o-blockchain/issues/19) | Measurements stored without a signature check, as validated; a validator's answer is not read | ready |
 | [#6](https://github.com/cno127/o-blockchain/issues/6) | Floating point in the sizing of a mint | consensus-critical, waits on a decision |
 | [#5](https://github.com/cno127/o-blockchain/issues/5) | Monetary state: stored per block (done); its hash in the block (to do) | waits on #6 |
-| [#3](https://github.com/cno127/o-blockchain/issues/3) | Two-node test through a stabilization event | waits on #16 |
+| [#3](https://github.com/cno127/o-blockchain/issues/3) | A test with several nodes through a stabilization mint | ready |
 | [#8](https://github.com/cno127/o-blockchain/issues/8) | Multi-currency outputs in the live transaction path | blocked |
 | [#22](https://github.com/cno127/o-blockchain/issues/22) | Money unit: 100 units per O is decided; every display and range check to audit | ready |
-| [#21](https://github.com/cno127/o-blockchain/issues/21) | Currency-exchange commands: one always fails, one serves a fixed table | waits on a decision |
+| [#21](https://github.com/cno127/o-blockchain/issues/21) | Currency-exchange commands: `exchangecurrency` always fails; swap or burn and mint is not decided | waits on a decision |
 | [#20](https://github.com/cno127/o-blockchain/issues/20) | Mobile REST API: remaining routes | ready |
 | [#24](https://github.com/cno127/o-blockchain/issues/24) | CI: shorten the list of known failing tests, add a sanitizer job | **good first issue** |
 | [#27](https://github.com/cno127/o-blockchain/issues/27) | Mainnet genesis block not mined (waits until the first users are fixed) | blocked |
@@ -184,6 +200,7 @@ ctest --test-dir build -j "$(nproc)"                       # unit tests
 python3 ci/check_unit_test_baseline.py build ci/known_failing_unit_tests.txt
 build/test/functional/test_runner.py feature_o_databases.py feature_o_blockchain_sync.py
 contrib/o-testenv/run_flow_tests.py --build build          # the O flows, with a report
+                                                           # (needs the Python package cryptography, 45 or later)
 ```
 
 See [INSTALL.md](INSTALL.md) and the wiki
@@ -199,11 +216,12 @@ See [INSTALL.md](INSTALL.md) and the wiki
 2. **Stability monitoring**: observed market exchange rates are compared with
    the theoretical (water-price) rates to classify each currency as stable or
    unstable.
-3. **Stabilization**: deviations trigger minting to holders of stable
-   currencies, creating economic pressure back toward the peg. How the mint is
-   sized and whether a burn path exists are open design questions
-   ([#6](https://github.com/cno127/o-blockchain/issues/6),
-   [#16](https://github.com/cno127/o-blockchain/issues/16)).
+3. **Stabilization**: deviations trigger minting to users of stable
+   currencies, creating economic pressure back toward the peg. The amount is
+   the gap, as a percentage, times the volume of the offending currency.
+   Whether a burn path exists is an open design question
+   ([#6](https://github.com/cno127/o-blockchain/issues/6)). What is coded:
+   [Stabilization: what is coded](https://github.com/cno127/o-blockchain/wiki/Stabilization-Implementation).
 4. **Proof of personhood**: one person = one identity, enforced through
    endorsement-based user verification supporting several methods (government
    ID, video call, document review, biometrics, third-party KYC such as
@@ -307,7 +325,7 @@ A: A long-term goal, not a current feature. The rules of the article series
 constants for now, a balance locked until 18 and released between 18 and 40)
 are written as tested arithmetic. No node code calls it and no coin is
 created: it needs the consensus layer to be proven correct first, and a
-working proof of personhood.
+decision on who the identity providers of a real network are.
 
 **Q: Is unlimited supply inflationary?**
 A: The design intends value to track water (a constant need) rather than

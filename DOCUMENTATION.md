@@ -9,7 +9,7 @@
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability |
 | [doc/SPEC_CONFORMANCE_AUDIT_2026-08.md](doc/SPEC_CONFORMANCE_AUDIT_2026-08.md) | Audit of the code against the published design, August 2026 |
-| [contrib/o-testenv/README.md](contrib/o-testenv/README.md) | The test environment: build without root, walk the O flows |
+| [contrib/o-testenv/README.md](contrib/o-testenv/README.md) | The test environment: build without root, walk the O flows, verify users on a test network |
 | `doc/` | Bitcoin Core's own technical documentation, inherited |
 
 Every O command documents itself: `bitcoin-cli help` lists the commands,
@@ -28,6 +28,7 @@ https://github.com/cno127/o-blockchain/wiki
 - [RPC Commands](https://github.com/cno127/o-blockchain/wiki/RPC-Commands) — generated from the node's own help
 
 ### What the code holds today
+- [Stabilization: what is coded](https://github.com/cno127/o-blockchain/wiki/Stabilization-Implementation)
 - [Layer 2 Prototype](https://github.com/cno127/o-blockchain/wiki/Layer-2-Prototype)
 - [Basic Income: what is coded](https://github.com/cno127/o-blockchain/wiki/Basic-Income-Implementation)
 - [Planetary Restoration: what is coded](https://github.com/cno127/o-blockchain/wiki/Planetary-Restoration-Implementation)
