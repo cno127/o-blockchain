@@ -136,7 +136,8 @@ jobs:
             --timeout-factor="$TEST_RUNNER_TIMEOUT_FACTOR" \
             feature_o_databases.py \
             feature_o_blockchain_sync.py \
-            feature_o_test_identity_provider.py
+            feature_o_test_identity_provider.py \
+            feature_o_peer_invitations.py
 
       - name: Full upstream functional suite (survey, non-blocking)
         if: github.event_name == 'workflow_dispatch' && inputs.full_functional

@@ -4955,24 +4955,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
     // O Blockchain: Measurement invitation announcement
     if (msg_type == NetMsgType::MEASUREINV) {
-        CMeasureInv measureinv;
-        vRecv >> measureinv;
-
-        LogDebug(BCLog::NET, "received measureinv (%d invites) peer=%d\n", measureinv.vInvites.size(), pfrom.GetId());
-
-        // Forward to measurement database for storage
-        if (OMeasurement::g_measurement_db) {
-            std::vector<std::pair<uint256, OMeasurement::MeasurementInvite>> batch;
-            for (const auto& invite : measureinv.vInvites) {
-                batch.emplace_back(invite.invite_id, invite);
-            }
-            if (OMeasurement::g_measurement_db->BatchWriteInvites(batch)) {
-                LogDebug(BCLog::NET, "O Blockchain: Stored %d measurement invitations from peer=%d\n",
-                         batch.size(), pfrom.GetId());
-            }
-        }
-
-        // TODO: Add relay logic to forward to other peers (optional, similar to transaction relay)
+        // Nothing a peer says about invitations is stored. Checking a block
+        // reads the invitation database, so it holds only what blocks wrote:
+        // an invitation written from this message would exist on this node
+        // alone, unsigned and never undone, and this node would then judge
+        // blocks differently from the others. The message is not even read.
+        LogDebug(BCLog::NET, "ignored measureinv (%d bytes) peer=%d\n", vRecv.size(), pfrom.GetId());
         return;
     }
 
