@@ -43,6 +43,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <functional>
+
 #include <cmath>
 #include <memory>
 #include <string>
@@ -167,6 +169,17 @@ struct OBlockTimeSetup : public RegTestingSetup {
         tx.vout.emplace_back(0, message);
         tx.vout.emplace_back(m_spendable_value - 10000, CScript() << OP_TRUE);
         return tx;
+    }
+
+    //! The invitations carried by a block's reward transaction, in order.
+    std::vector<OTransactions::CMeasurementInviteData> CoinbaseInvitations(const CBlock& block) const
+    {
+        std::vector<OTransactions::CMeasurementInviteData> invitations;
+        for (const CTxOut& output : block.vtx[0]->vout) {
+            OTransactions::CMeasurementInviteData data;
+            if (OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, data)) invitations.push_back(data);
+        }
+        return invitations;
     }
 
     //! A block on the tip holding the given transactions, dated `block_time` when given.
@@ -718,6 +731,103 @@ BOOST_AUTO_TEST_CASE(an_exchange_rate_is_an_online_answer_and_uses_its_invitatio
     BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 + 72 * HOUR + 1, /*offline=*/true));
     // Before the invitation existed (a block dated earlier than the one that carried it): no.
     BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{62}, m_user, kind, "OUSD", "USD", t0 - 1));
+}
+
+// ---------------------------------------------------------------------------
+// The block carries the invitations (decided 13 December 2026: nobody invites,
+// the people asked are drawn from the eligible users; the invitations travel
+// as extra outputs on the miner's reward transaction).
+//
+// Before: no block carried an invitation; the node created none.
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(a_block_invites_the_eligible_users)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto block{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*block)};
+    BOOST_REQUIRE_MESSAGE(invitations.size() == 2,
+                          "the block carries " << invitations.size() << " invitations for its one eligible user, not one for each kind of measurement");
+    BOOST_CHECK_EQUAL(invitations[0].measurement_type, 0x02); // a water price
+    BOOST_CHECK_EQUAL(invitations[1].measurement_type, 0x03); // an exchange rate
+    BOOST_REQUIRE(Submit(block));
+    for (const auto& invitation : invitations) {
+        BOOST_CHECK(invitation.invited_user.GetPubKey() == m_user);
+        BOOST_CHECK_EQUAL(invitation.currency_code, "USD");
+        // Stored, dated by the block that carries it, with 72 hours at most to answer.
+        const auto record{OMeasurement::g_measurement_db->ReadInvite(invitation.invite_id)};
+        BOOST_REQUIRE(record.has_value());
+        BOOST_CHECK(record->invited_user == m_user);
+        BOOST_CHECK_EQUAL(record->created_at, t0);
+        BOOST_CHECK_EQUAL(record->expires_at, t0 + 72 * HOUR);
+        BOOST_CHECK_EQUAL(record->block_height, Height());
+        BOOST_CHECK(!record->is_used);
+    }
+    const auto with_invitations{StateHashes()};
+
+    // The block leaves the chain: its invitations leave with it. It comes back: the same state.
+    DisconnectTip();
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(invitations[0].invite_id).has_value());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(invitations[1].invite_id).has_value());
+    ReconnectTip();
+    BOOST_CHECK(StateHashes() == with_invitations);
+
+    // The invited user answers: the measurement is stored and the invitation has served.
+    SpendChain chain{m_spendable, m_spendable_value};
+    const auto water{Water(invitations[0].invite_id, m_user, t0 + 100)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(invitations[0].invite_id)->is_used);
+}
+
+// A block whose reward transaction carries other invitations than those every
+// node computes is refused: none, fewer, more, another order, another person.
+BOOST_AUTO_TEST_CASE(a_block_must_carry_exactly_its_invitations)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto is_invitation{[](const CTxOut& output) {
+        OTransactions::CMeasurementInviteData data;
+        return OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, data);
+    }};
+    // The block the node builds, its reward transaction changed, mined again.
+    const auto changed{[&](const std::function<void(std::vector<CTxOut>&, size_t)>& change) {
+        auto block{NewBlock({}, t0)};
+        CMutableTransaction coinbase{*block->vtx[0]};
+        const size_t first{static_cast<size_t>(std::find_if(coinbase.vout.begin(), coinbase.vout.end(), is_invitation) - coinbase.vout.begin())};
+        change(coinbase.vout, first);
+        block->vtx[0] = MakeTransactionRef(coinbase);
+        node::RegenerateCommitments(*block, *m_node.chainman);
+        while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) ++block->nNonce;
+        return block;
+    }};
+    BOOST_REQUIRE_MESSAGE(CoinbaseInvitations(*NewBlock({}, t0)).size() == 2, "the block the node builds carries no invitation");
+
+    BOOST_CHECK_MESSAGE(!Submit(changed([&](std::vector<CTxOut>& vout, size_t) {
+        vout.erase(std::remove_if(vout.begin(), vout.end(), is_invitation), vout.end());
+    })), "a block without its invitations was accepted");
+    BOOST_CHECK_MESSAGE(!Submit(changed([](std::vector<CTxOut>& vout, size_t first) {
+        vout.erase(vout.begin() + first);
+    })), "a block with one invitation missing was accepted");
+    BOOST_CHECK_MESSAGE(!Submit(changed([](std::vector<CTxOut>& vout, size_t first) {
+        vout.insert(vout.begin() + first, vout[first]);
+    })), "a block with an invitation twice was accepted");
+    BOOST_CHECK_MESSAGE(!Submit(changed([](std::vector<CTxOut>& vout, size_t first) {
+        std::swap(vout[first], vout[first + 1]);
+    })), "a block with its invitations in another order was accepted");
+    // The miner invites a friend the draw did not pick.
+    const CPubKey friend_of_the_miner{AddUser("provider:friend", /*expires=*/1)}; // verified once, long run out: not eligible
+    BOOST_CHECK_MESSAGE(!Submit(changed([&](std::vector<CTxOut>& vout, size_t first) {
+        OTransactions::CMeasurementInviteData data;
+        BOOST_REQUIRE(OTransactions::CMeasurementInviteData::FromScript(vout[first].scriptPubKey, data));
+        data.invited_user = friend_of_the_miner;
+        vout[first].scriptPubKey = data.ToScript();
+    })), "a block inviting somebody the draw did not pick was accepted");
+
+    // Untouched (mined again all the same): accepted.
+    BOOST_CHECK(Submit(changed([](std::vector<CTxOut>&, size_t) {})));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
