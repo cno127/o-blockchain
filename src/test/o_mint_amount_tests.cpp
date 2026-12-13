@@ -285,6 +285,19 @@ BOOST_AUTO_TEST_CASE(a_coin_moved_several_times_in_a_block_counts_once)
     same.vtx.push_back(Spend(OUTSIDE, {900'000}));
     BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", part), probe.GetTransactionVolumeInCurrency("OUSD", same));
 
+    // A transaction that gathers two outputs of the block: both are left out.
+    CBlock gathered;
+    gathered.vtx.push_back(Spend(OUTSIDE, {300'000}));
+    gathered.vtx.push_back(Spend(COutPoint{Txid::FromUint256(uint256{9}), 0}, {700'000}));
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{gathered.vtx[0]->GetHash(), 0});
+        mtx.vin.emplace_back(COutPoint{gathered.vtx[1]->GetHash(), 0});
+        mtx.vout.emplace_back(1'000'000, CScript{} << OP_TRUE);
+        gathered.vtx.push_back(MakeTransactionRef(std::move(mtx)));
+    }
+    BOOST_CHECK_EQUAL(probe.GetTransactionVolumeInCurrency("OUSD", gathered), volume);
+
     // Two separate payments are still two payments.
     CBlock two;
     two.vtx.push_back(Spend(OUTSIDE, {1'000'000}));

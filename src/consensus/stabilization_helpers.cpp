@@ -21,6 +21,7 @@
 #include <cstring>
 #include <exception>
 #include <span>
+#include <set>
 
 namespace OConsensus {
 
@@ -242,6 +243,18 @@ CAmount StabilizationMining::GetTransactionVolumeInCurrency(const std::string& c
     // TODO: Implement actual transaction volume calculation
     // This should sum up all transaction values in the specified currency
     
+    // A coin counts once per block: an output that another transaction of the
+    // same block spends is not counted, the outputs of that transaction are.
+    // Otherwise the same coins sent to oneself through a chain of transactions
+    // would be counted once per hop, and the mint with them. What is counted
+    // is what the block's transactions leave behind. (The same coins moved
+    // once in every block are still counted in every block.)
+    std::set<COutPoint> spent_in_block;
+    for (const auto& tx : block.vtx) {
+        if (tx->IsCoinBase()) continue;
+        for (const CTxIn& in : tx->vin) spent_in_block.insert(in.prevout);
+    }
+
     CAmount total_volume = 0;
     for (const auto& tx : block.vtx) {
         // TODO: Parse transaction outputs and sum values in the specified currency
@@ -255,7 +268,11 @@ CAmount StabilizationMining::GetTransactionVolumeInCurrency(const std::string& c
             total_volume += mint.well_formed ? mint.miner_value : tx->GetValueOut();
             continue;
         }
-        total_volume += tx->GetValueOut();  // This is Bitcoin's total, need currency-specific calculation
+        const Txid txid{tx->GetHash()};
+        for (uint32_t n = 0; n < tx->vout.size(); ++n) {
+            if (spent_in_block.count(COutPoint{txid, n})) continue;
+            total_volume += tx->vout[n].nValue;  // This is Bitcoin's total, need currency-specific calculation
+        }
     }
     
     // Placeholder: assume 10% of Bitcoin volume is in this currency
