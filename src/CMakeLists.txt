@@ -224,6 +224,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   measurement/measurement_helpers.cpp
   measurement/measurement_policy.cpp
   measurement/measurement_p2p.cpp
+  measurement/o_block_invitations.cpp
   measurement/o_invitation_draw.cpp
   measurement/o_measurement_db.cpp
   merkleblock.cpp

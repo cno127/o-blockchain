@@ -1,0 +1,399 @@
+// Copyright (c) 2026 The O Blockchain Developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+//
+// The invitations a block carries (issue #16, decided 13 December 2026:
+// nobody invites; the people asked are drawn from the eligible users, and the
+// invitations travel as extra outputs on the miner's reward transaction).
+
+#include <consensus/brightid_integration.h>
+#include <consensus/o_brightid_db.h>
+#include <consensus/validation.h>
+#include <hash.h>
+#include <key.h>
+#include <measurement/measurement_system.h>
+#include <measurement/o_block_invitations.h>
+#include <measurement/o_invitation_draw.h>
+#include <measurement/o_measurement_db.h>
+#include <primitives/block.h>
+#include <primitives/o_transactions.h>
+#include <pubkey.h>
+#include <test/util/setup_common.h>
+#include <uint256.h>
+#include <util/strencodings.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace OMeasurement;
+using OTransactions::CMeasurementInviteData;
+
+namespace {
+constexpr int64_t NOW{1'800'000'000};
+constexpr int64_t YEAR{365 * 24 * 60 * 60};
+constexpr int64_t HOUR{60 * 60};
+const uint256 PREVIOUS{uint256{9}};
+
+//! The same key for the same number in every run.
+CPubKey Key(int n)
+{
+    std::vector<unsigned char> secret(32, 0);
+    secret[0] = 0x01;
+    secret[30] = static_cast<unsigned char>(n >> 8);
+    secret[31] = static_cast<unsigned char>(n & 0xff);
+    CKey key;
+    key.Set(secret.begin(), secret.end(), /*fCompressedIn=*/true);
+    return key.GetPubKey();
+}
+
+std::vector<CPubKey> Keys(int from, int to)
+{
+    std::vector<CPubKey> keys;
+    for (int n = from; n <= to; ++n) keys.push_back(Key(n));
+    return keys;
+}
+
+void AddUser(OConsensus::CIdentityUserDB& db, int n, const std::string& context = "USA:OUSD", int64_t expires = NOW + YEAR,
+             BrightIDStatus status = BrightIDStatus::VERIFIED, bool active = true)
+{
+    VerifiedUser user;
+    user.brightid_address = "p:user" + std::to_string(n);
+    user.context_id = context;
+    user.status = status;
+    user.is_active = active;
+    user.verification_timestamp = NOW - YEAR;
+    user.expiration_timestamp = expires;
+    BOOST_REQUIRE(db.WriteUser(user.brightid_address, user));
+    BOOST_REQUIRE(db.LinkAddresses(user.brightid_address, HexStr(Key(n))));
+}
+
+uint256 Id(const std::string& what, int n) { return (HashWriter{} << what << n).GetSHA256(); }
+
+void AddWater(CMeasurementDB& db, int n, int64_t when, const std::string& currency = "USD")
+{
+    WaterPriceMeasurement m;
+    m.measurement_id = Id("water" + currency, n);
+    m.currency_code = currency;
+    m.price = 1'500'000;
+    m.price_per_liter = 1'500'000;
+    m.timestamp = when;
+    BOOST_REQUIRE(db.WriteWaterPrice(m.measurement_id, m));
+}
+
+void AddRate(CMeasurementDB& db, int n, int64_t when)
+{
+    ExchangeRateMeasurement m;
+    m.measurement_id = Id("rate", n);
+    m.from_currency = "OUSD";
+    m.to_currency = "USD";
+    m.exchange_rate = 1.0;
+    m.timestamp = when;
+    BOOST_REQUIRE(db.WriteExchangeRate(m.measurement_id, m));
+}
+
+int Count(const std::vector<CMeasurementInviteData>& invitations, uint8_t kind, const std::string& currency)
+{
+    return static_cast<int>(std::count_if(invitations.begin(), invitations.end(), [&](const CMeasurementInviteData& i) {
+        return i.measurement_type == kind && i.currency_code == currency;
+    }));
+}
+
+//! One number for a list of invitations, order included.
+uint256 Fingerprint(const std::vector<CMeasurementInviteData>& invitations)
+{
+    HashWriter hasher{};
+    for (const auto& i : invitations) hasher << i;
+    return hasher.GetSHA256();
+}
+
+CBlock BlockWith(const std::vector<CTxOut>& extra_outputs)
+{
+    CMutableTransaction coinbase;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout.SetNull();
+    coinbase.vin[0].scriptSig = CScript() << 102 << OP_0;
+    coinbase.vout.emplace_back(50 * COIN, CScript() << OP_TRUE);
+    coinbase.vout.insert(coinbase.vout.end(), extra_outputs.begin(), extra_outputs.end());
+    coinbase.vout.emplace_back(0, CScript() << OP_RETURN << std::vector<unsigned char>(36, 0xaa)); // as a commitment would be
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+    return block;
+}
+
+struct Databases : BasicTestingSetup {
+    OConsensus::CIdentityUserDB identity{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+    CMeasurementDB measurements{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+    std::vector<CMeasurementInviteData> Invitations(int height = 102, const uint256& previous = PREVIOUS, int64_t time = NOW)
+    {
+        return BlockInvitations(identity, measurements, previous, time, height);
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(o_block_invitations_tests, Databases)
+
+// The number a draw asks for: what is missing of 200 a day, at one answer for
+// two invitations. (Expected values: ceil((200 - n) * 100 / 50), worked out
+// apart from the code.)
+BOOST_AUTO_TEST_CASE(how_many_a_draw_wants)
+{
+    BOOST_CHECK_EQUAL(InvitationsWanted(0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1), 398);
+    BOOST_CHECK_EQUAL(InvitationsWanted(100), 200);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199), 2);
+    BOOST_CHECK_EQUAL(InvitationsWanted(200), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(5000), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(-3), 400);
+}
+
+BOOST_AUTO_TEST_CASE(one_user_is_invited_once_for_each_kind)
+{
+    AddUser(identity, 1);
+    const auto invitations{Invitations()};
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    // Water first, then the exchange rate.
+    BOOST_CHECK_EQUAL(invitations[0].measurement_type, 0x02);
+    BOOST_CHECK_EQUAL(invitations[1].measurement_type, 0x03);
+    for (const auto& i : invitations) {
+        BOOST_CHECK(i.IsValid());
+        BOOST_CHECK(i.invited_user.GetPubKey() == Key(1));
+        BOOST_CHECK_EQUAL(i.currency_code, "USD"); // the national currency of OUSD
+        BOOST_CHECK_EQUAL(i.created_at, NOW);
+        BOOST_CHECK_EQUAL(i.expires_at, NOW + 72 * HOUR);
+        BOOST_CHECK_EQUAL(i.block_height, 102);
+        BOOST_CHECK(i.signature.empty());
+    }
+    BOOST_CHECK(invitations[0].invite_id != invitations[1].invite_id);
+    // Nobody eligible: nothing. No block before: nothing.
+    BOOST_CHECK(Invitations(102, PREVIOUS, NOW + 2 * YEAR).empty()); // the verification ran out
+    BOOST_CHECK(Invitations(102, PREVIOUS, 0).empty());
+}
+
+BOOST_AUTO_TEST_CASE(each_currency_has_its_own_draws_in_order)
+{
+    AddUser(identity, 1, "USA:OUSD");
+    AddUser(identity, 2, "MEX:OMXN");
+    AddUser(identity, 3, "FRA:OEUR");
+    AddUser(identity, 4, "FRA:OEUR");
+    AddUser(identity, 5, "XXX:GOLD");   // not an O currency with a national currency: no draw
+    AddUser(identity, 6, "XXX:OLONG");
+    const auto invitations{Invitations()};
+    BOOST_REQUIRE_EQUAL(invitations.size(), 8U);
+    std::vector<std::string> order;
+    for (const auto& i : invitations) order.push_back(i.currency_code + (i.measurement_type == 0x02 ? "/water" : "/rate"));
+    const std::vector<std::string> expected{"EUR/water", "EUR/water", "EUR/rate", "EUR/rate", "MXN/water", "MXN/rate", "USD/water", "USD/rate"};
+    BOOST_CHECK_EQUAL_COLLECTIONS(order.begin(), order.end(), expected.begin(), expected.end());
+    // Each is invited in the currency of their birth, nowhere else.
+    for (const auto& i : invitations) {
+        const CPubKey user{i.invited_user.GetPubKey()};
+        if (i.currency_code == "USD") BOOST_CHECK(user == Key(1));
+        if (i.currency_code == "MXN") BOOST_CHECK(user == Key(2));
+        if (i.currency_code == "EUR") BOOST_CHECK(user == Key(3) || user == Key(4));
+    }
+    // Every invitation has its own identifier.
+    std::set<uint256> ids;
+    for (const auto& i : invitations) ids.insert(i.invite_id);
+    BOOST_CHECK_EQUAL(ids.size(), 8U);
+}
+
+BOOST_AUTO_TEST_CASE(a_draw_invites_at_most_fifty_and_nobody_twice)
+{
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    const auto invitations{Invitations()};
+    BOOST_CHECK_EQUAL(Count(invitations, 0x02, "USD"), 50);
+    BOOST_CHECK_EQUAL(Count(invitations, 0x03, "USD"), 50);
+    std::set<CPubKey> water, rate;
+    for (const auto& i : invitations) (i.measurement_type == 0x02 ? water : rate).insert(i.invited_user.GetPubKey());
+    BOOST_CHECK_EQUAL(water.size(), 50U);
+    BOOST_CHECK_EQUAL(rate.size(), 50U);
+    BOOST_CHECK(water != rate); // two draws, not one
+}
+
+// Invitations go out until the day's number is reached.
+BOOST_AUTO_TEST_CASE(nothing_is_sent_once_the_number_of_the_day_is_reached)
+{
+    for (int n = 1; n <= 10; ++n) AddUser(identity, n);
+    // 198 water prices in the day: 2 missing, 4 invitations at one answer for two.
+    for (int n = 1; n <= 198; ++n) AddWater(measurements, n, NOW - HOUR);
+    AddWater(measurements, 1000, NOW - 25 * HOUR);          // older than the day: not counted
+    AddWater(measurements, 1001, NOW - HOUR, "MXN");        // another currency: not counted
+    auto invitations{Invitations()};
+    BOOST_CHECK_EQUAL(Count(invitations, 0x02, "USD"), 4);
+    BOOST_CHECK_EQUAL(Count(invitations, 0x03, "USD"), 10); // no rate stored: everybody
+    // 199: 1 missing, 2 invitations.
+    AddWater(measurements, 199, NOW - 2 * HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 2);
+    // 200: reached.
+    AddWater(measurements, 200, NOW - 3 * HOUR);
+    invitations = Invitations();
+    BOOST_CHECK_EQUAL(Count(invitations, 0x02, "USD"), 0);
+    BOOST_CHECK_EQUAL(Count(invitations, 0x03, "USD"), 10);
+    // A day later the measurements are out of the window: everybody again.
+    BOOST_CHECK_EQUAL(Count(Invitations(102, PREVIOUS, NOW + 26 * HOUR), 0x02, "USD"), 10);
+    // The exchange rates are counted on their own.
+    for (int n = 1; n <= 200; ++n) AddRate(measurements, n, NOW - HOUR);
+    BOOST_CHECK(Invitations().empty());
+}
+
+// The block's number is shared equally between the draws.
+BOOST_AUTO_TEST_CASE(a_block_carries_at_most_a_thousand)
+{
+    const auto pool{Keys(1, 40)};
+    const auto draws_for{[&](int currencies) {
+        std::vector<InvitationDraw> draws;
+        for (int c = 0; c < currencies; ++c) {
+            const std::string code{std::string{"O"} + static_cast<char>('A' + c / 676 % 26) + static_cast<char>('A' + c / 26 % 26) + static_cast<char>('A' + c % 26)};
+            draws.push_back({code, MeasurementType::WATER_PRICE, pool, 0});
+            draws.push_back({code, MeasurementType::EXCHANGE_RATE, pool, 0});
+        }
+        return draws;
+    }};
+    // 10 currencies, 20 draws: 1000 / 20 = 50 each, 40 in the pool: 40 each.
+    BOOST_CHECK_EQUAL(DrawBlockInvitations(draws_for(10), PREVIOUS, NOW, 102).size(), 800U);
+    // 30 currencies, 60 draws: 1000 / 60 = 16 each.
+    const auto sixty{DrawBlockInvitations(draws_for(30), PREVIOUS, NOW, 102)};
+    BOOST_CHECK_EQUAL(sixty.size(), 960U);
+    BOOST_CHECK_EQUAL(Count(sixty, 0x02, "AAA"), 16);
+    BOOST_CHECK_EQUAL(Count(sixty, 0x03, "ABD"), 16);
+    // 600 currencies, 1,200 draws: one each, and the block stops at a thousand.
+    const auto many{DrawBlockInvitations(draws_for(600), PREVIOUS, NOW, 102)};
+    BOOST_CHECK_EQUAL(many.size(), 1000U);
+    BOOST_CHECK_EQUAL(Count(many, 0x02, "AAA"), 1);
+    // A draw that asks for nothing takes no share. 13 currencies, 26 draws:
+    // 1000 / 26 = 38 each, 988. One has its number: 25 ask, 1000 / 25 = 40 each.
+    auto thirteen{draws_for(13)};
+    BOOST_CHECK_EQUAL(DrawBlockInvitations(thirteen, PREVIOUS, NOW, 102).size(), 26U * 38U);
+    thirteen[0].measurements_in_window = 200;
+    BOOST_CHECK_EQUAL(DrawBlockInvitations(thirteen, PREVIOUS, NOW, 102).size(), 25U * 40U);
+}
+
+// What every node must find the same.
+BOOST_AUTO_TEST_CASE(the_same_state_gives_the_same_invitations)
+{
+    OConsensus::CIdentityUserDB other{1 << 20, true, false};
+    for (int n = 1; n <= 80; ++n) AddUser(identity, n, n % 3 == 0 ? "MEX:OMXN" : "USA:OUSD");
+    for (int n = 80; n >= 1; --n) AddUser(other, n, n % 3 == 0 ? "MEX:OMXN" : "USA:OUSD");
+    const auto invitations{Invitations()};
+    BOOST_CHECK_EQUAL(invitations.size(), 26U * 2 + 50U * 2);
+    BOOST_CHECK(Fingerprint(invitations) == Fingerprint(BlockInvitations(other, measurements, PREVIOUS, NOW, 102)));
+    BOOST_CHECK(Fingerprint(invitations) == Fingerprint(Invitations()));
+    // Another block before, another height: other people, other identifiers.
+    BOOST_CHECK(Fingerprint(invitations) != Fingerprint(Invitations(102, uint256{10})));
+    BOOST_CHECK(Fingerprint(invitations) != Fingerprint(Invitations(103)));
+    // The draws given in another order, or one given twice: the same block.
+    std::vector<InvitationDraw> draws{
+        {"OUSD", MeasurementType::EXCHANGE_RATE, Keys(1, 9), 0},
+        {"OMXN", MeasurementType::WATER_PRICE, Keys(20, 29), 0},
+        {"OUSD", MeasurementType::WATER_PRICE, Keys(1, 9), 0},
+    };
+    const auto in_order{DrawBlockInvitations(draws, PREVIOUS, NOW, 102)};
+    std::reverse(draws.begin(), draws.end());
+    BOOST_CHECK(Fingerprint(in_order) == Fingerprint(DrawBlockInvitations(draws, PREVIOUS, NOW, 102)));
+    draws.push_back(draws[0]);
+    BOOST_CHECK(Fingerprint(in_order) == Fingerprint(DrawBlockInvitations(draws, PREVIOUS, NOW, 102)));
+    BOOST_CHECK_EQUAL(in_order.size(), 28U);
+
+    // The invitations are part of what nodes agree on: a change of the draw, of
+    // the order, of the identifier or of the message changes this number, and
+    // is a change of the rules of the chain. (Read from this code, not computed
+    // apart from it: it guards against a silent change.)
+    BOOST_CHECK_EQUAL(Fingerprint(invitations).GetHex(), "7dd9f8e89c6a36704aaadc76e339a1f05a15d1bf37e9c97201b27c477df4044e");
+}
+
+BOOST_AUTO_TEST_CASE(the_pools_by_currency_are_the_pool_of_each_currency)
+{
+    for (int n = 1; n <= 30; ++n) AddUser(identity, n, n % 2 ? "USA:OUSD" : "MEX:OMXN");
+    AddUser(identity, 31, "USA:OUSD", NOW - 1); // ran out
+    AddUser(identity, 32, "USA:OUSD", NOW + YEAR, BrightIDStatus::UNVERIFIED);
+    AddUser(identity, 33, "USA:OUSD", NOW + YEAR, BrightIDStatus::VERIFIED, /*active=*/false);
+    AddUser(identity, 34, "USA:");               // no currency
+    const auto pools{EligibleMeasurersByCurrency(identity, NOW)};
+    BOOST_CHECK_EQUAL(pools.size(), 2U);
+    BOOST_CHECK(pools.at("OUSD") == EligibleMeasurers(identity, "OUSD", NOW));
+    BOOST_CHECK(pools.at("OMXN") == EligibleMeasurers(identity, "OMXN", NOW));
+    BOOST_CHECK_EQUAL(pools.at("OUSD").size(), 15U);
+}
+
+BOOST_AUTO_TEST_CASE(the_outputs_of_the_reward_transaction)
+{
+    for (int n = 1; n <= 3; ++n) AddUser(identity, n);
+    const auto invitations{Invitations()};
+    const auto outputs{InvitationOutputs(invitations)};
+    BOOST_REQUIRE_EQUAL(outputs.size(), 6U);
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        BOOST_CHECK_EQUAL(outputs[i].nValue, 0);
+        BOOST_CHECK(outputs[i].scriptPubKey.IsUnspendable());
+        BOOST_CHECK(outputs[i].scriptPubKey == invitations[i].ToScript());
+        BOOST_CHECK_LE(static_cast<int64_t>(4 * ::GetSerializeSize(outputs[i])), INVITATION_OUTPUT_MAX_WEIGHT);
+    }
+    // Read back from a reward transaction, among the miner's output and a commitment.
+    const CBlock block{BlockWith(outputs)};
+    BOOST_CHECK(ReadInvitationOutputs(*block.vtx[0]) == outputs);
+    BOOST_CHECK(ReadInvitationOutputs(*BlockWith({}).vtx[0]).empty());
+}
+
+// The check a block goes through, against the databases of the node.
+BOOST_AUTO_TEST_CASE(a_block_is_refused_unless_it_carries_exactly_its_invitations)
+{
+    auto previous_identity{std::move(OConsensus::g_brightid_db)};
+    auto previous_measurements{std::move(g_measurement_db)};
+    OConsensus::g_brightid_db = std::make_unique<OConsensus::CIdentityUserDB>(1 << 20, true, false);
+    g_measurement_db = std::make_unique<CMeasurementDB>(1 << 20, true, false);
+    for (int n = 1; n <= 3; ++n) AddUser(*OConsensus::g_brightid_db, n);
+
+    const auto verdict{[](const std::vector<CTxOut>& outputs, bool recompute = true) {
+        BlockValidationState state;
+        const bool ok{CheckBlockInvitations(BlockWith(outputs), PREVIOUS, NOW, 102, recompute, state)};
+        BOOST_CHECK_EQUAL(ok, state.IsValid());
+        return ok ? std::string{"accepted"} : state.GetRejectReason();
+    }};
+    const std::vector<CTxOut> right{ExpectedInvitationOutputs(PREVIOUS, NOW, 102)};
+    BOOST_REQUIRE_EQUAL(right.size(), 6U);
+    BOOST_CHECK_EQUAL(verdict(right), "accepted");
+
+    const std::string refused{"bad-o-invitations-mismatch"};
+    BOOST_CHECK_EQUAL(verdict({}), refused);                                              // none
+    BOOST_CHECK_EQUAL(verdict({right.begin(), right.end() - 1}), refused);                // one missing
+    auto twice{right};
+    twice.push_back(right[0]);
+    BOOST_CHECK_EQUAL(verdict(twice), refused);                                           // one more
+    auto swapped{right};
+    std::swap(swapped[0], swapped[1]);
+    BOOST_CHECK_EQUAL(verdict(swapped), refused);                                         // another order
+    auto paid{right};
+    paid[2].nValue = 1;
+    BOOST_CHECK_EQUAL(verdict(paid), refused);                                            // an invitation that holds coins
+    // Somebody the draw did not pick, invited by the miner.
+    CMeasurementInviteData friend_of_the_miner;
+    BOOST_REQUIRE(CMeasurementInviteData::FromScript(right[0].scriptPubKey, friend_of_the_miner));
+    friend_of_the_miner.invited_user = Key(99);
+    auto with_friend{right};
+    with_friend[0].scriptPubKey = friend_of_the_miner.ToScript();
+    BOOST_CHECK_EQUAL(verdict(with_friend), refused);
+    // The invitations of another block.
+    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(uint256{10}, NOW, 102)), refused);
+    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(PREVIOUS, NOW, 103)), refused);
+
+    // A block this node has already applied is not checked again.
+    BOOST_CHECK_EQUAL(verdict({}, /*recompute=*/false), "accepted");
+    // A block with no reward transaction.
+    BlockValidationState state;
+    BOOST_CHECK(!CheckBlockInvitations(CBlock{}, PREVIOUS, NOW, 102, true, state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), refused);
+
+    // Nobody eligible: a block must carry none.
+    OConsensus::g_brightid_db = std::make_unique<OConsensus::CIdentityUserDB>(1 << 20, true, false);
+    BOOST_CHECK_EQUAL(verdict({}), "accepted");
+    BOOST_CHECK_EQUAL(verdict(right), refused);
+
+    OConsensus::g_brightid_db = std::move(previous_identity);
+    g_measurement_db = std::move(previous_measurements);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

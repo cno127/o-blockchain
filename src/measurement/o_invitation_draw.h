@@ -10,6 +10,7 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,11 @@ namespace OMeasurement {
  *  Sorted by the bytes of the key, each key once: the same list on every node
  *  that holds the same chain, whatever the order the database gives. */
 std::vector<CPubKey> EligibleMeasurers(const OConsensus::CIdentityUserDB& db, const std::string& o_currency, int64_t block_time);
+
+/** The pools of every currency at a block, from one reading of the users:
+ *  for each O currency, what EligibleMeasurers gives for it. A currency nobody
+ *  eligible was born in is not in the map. */
+std::map<std::string, std::vector<CPubKey>> EligibleMeasurersByCurrency(const OConsensus::CIdentityUserDB& db, int64_t block_time);
 
 /** The seed of one draw: the block before, the currency, the kind of
  *  measurement and the height. A draw for water prices and a draw for exchange

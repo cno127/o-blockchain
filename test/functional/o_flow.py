@@ -166,6 +166,34 @@ def o_state(node):
     return state
 
 
+#: How the output of a reward transaction that carries an invitation starts:
+#: OP_RETURN, "OBLK", version 1, message type 6.
+INVITATION_OUTPUT_PREFIX = "6a044f424c4b01010106"
+
+
+def block_invitation_list(node, height):
+    """The invitations the block at this height carries in its reward transaction, in order:
+    identifier (as the commands take it), invited public key, kind (2 water price, 3 exchange rate)."""
+    block = node.getblock(node.getblockhash(height), 2)
+    found = []
+    for out in block["tx"][0]["vout"]:
+        script = out["scriptPubKey"]["hex"]
+        if not script.startswith(INVITATION_OUTPUT_PREFIX):
+            continue
+        data = bytes.fromhex(script[len(INVITATION_OUTPUT_PREFIX):])
+        # One push: a length byte, or OP_PUSHDATA1 (0x4c) and a length byte.
+        data = data[2:] if data[0] == 0x4c else data[1:]
+        # identifier (32 bytes, shown reversed), key (algorithm byte, length byte, key), kind.
+        key_length = data[33]
+        found.append({"id": data[:32][::-1].hex(), "user": data[34:34 + key_length].hex(), "kind": data[34 + key_length]})
+    return found
+
+
+def block_invitations(node, height):
+    """How many invitations the block at this height carries in its reward transaction."""
+    return len(block_invitation_list(node, height))
+
+
 def sign_o_tx(wallet, tx_hex):
     """Fund and sign the unfunded transaction an O 'submit...tx' command returns. Returns signed hex."""
     funded = wallet.fundrawtransaction(tx_hex, {"changePosition": 1}, False)

@@ -19,6 +19,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <consensus/o_block_undo.h>
+#include <measurement/o_block_invitations.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/stabilization_coins.h>
 #include <consensus/stabilization_consensus.h>
@@ -2762,6 +2763,16 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         }
         LogPrintf("O Stabilization: Consensus validation failed at height %d: %s\n",
                   pindex->nHeight, state.ToString());
+    }
+
+    // O Blockchain (#16): the invitations to measure travel in the reward
+    // transaction too, and must be the ones this node computes from the state
+    // after the previous block (measurement/o_block_invitations.h). Same
+    // exception as for the mint: a block already applied is not checked again.
+    if (state.IsValid() && pindex->pprev &&
+        !OMeasurement::CheckBlockInvitations(block, pindex->pprev->GetBlockHash(), pindex->pprev->GetBlockTime(),
+                                            pindex->nHeight, o_recompute_mint, state)) {
+        LogPrintf("O Invitations: block refused at height %d: %s\n", pindex->nHeight, state.ToString());
     }
 
     // O Blockchain (#16): the limit applies to the miner's own outputs. The

@@ -18,7 +18,7 @@ from decimal import Decimal
 
 from test_framework import o_identity_provider
 from test_framework.test_framework import BitcoinTestFramework
-from o_flow import NO_DOC_CHECK, Flow, expect, o_state, same_on_all, sign_o_tx
+from o_flow import NO_DOC_CHECK, Flow, block_invitations, expect, o_state, same_on_all, sign_o_tx
 
 PAYMENTS = int(os.environ.get("O_FLOW_PAYMENTS", "600"))
 O_TXS = int(os.environ.get("O_FLOW_OTX", "60"))
@@ -125,8 +125,12 @@ class OFlowVolume(BitcoinTestFramework):
 
         def invites_counted():
             stats = same_on_all(n, lambda x: x.getmeasurementstatistics())
-            expect(stats["total_invites"] == O_TXS,
-                   f"{O_TXS} invitations were mined, the nodes count {stats['total_invites']}")
+            # The blocks carry invitations of their own for the verified user.
+            carried = sum(block_invitations(n[0], h) for h in range(1, n[0].getblockcount() + 1))
+            flow.fact("invitations_carried_by_blocks", carried)
+            expect(carried > 0, "no block carried an invitation for the verified user")
+            expect(stats["total_invites"] == O_TXS + carried,
+                   f"{O_TXS} invitations were sent by hand and {carried} carried by blocks, the nodes count {stats['total_invites']}")
             return stats
         flow.check("VOL-06", "the nodes count every mined invitation", invites_counted, needs=["VOL-03"])
 
