@@ -420,5 +420,31 @@ BOOST_AUTO_TEST_CASE(a_range_query_follows_a_rewrite_and_an_erase)
     BOOST_CHECK(db->GetStateHash() == empty);
 }
 
+// A database written before the index existed gets it when it is opened.
+BOOST_AUTO_TEST_CASE(an_older_database_gets_its_index_when_opened)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    for (int i = 0; i < 5; ++i) {
+        const auto w{RangeWater(i + 1, "USD", 100 + i)};
+        BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+        const auto e{RangeRate(i + 1, "OUSD", "USD", 100 + i)};
+        BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    }
+    const uint256 with_index{db->GetStateHash()};
+
+    db->DropRangeIndexForTest(); // the records are there, the index is not
+    BOOST_CHECK(db->GetStateHash() != with_index);
+    BOOST_CHECK_EQUAL(db->GetWaterPriceCount(), 5U);
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 1000).size(), 0U);
+
+    db->EnsureRangeIndex(); // what opening the database does
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 1000).size(), 5U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 0, 1000).size(), 5U);
+    BOOST_CHECK(db->GetStateHash() == with_index);
+
+    db->EnsureRangeIndex(); // a second time changes nothing
+    BOOST_CHECK(db->GetStateHash() == with_index);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 

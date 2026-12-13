@@ -63,6 +63,17 @@ public:
      *  since this object was made. For tests: a range query must read the records
      *  it returns, not the whole table. */
     uint64_t RangeRecordsRead() const { return m_range_records_read; }
+
+    /** The range index: one small key per water price (currency, time, id) and
+     *  per exchange rate (pair, time, id), kept beside the records by every
+     *  write and erase, so that a range query goes straight to its records.
+     *  This builds it for a database that has none (one written before the
+     *  index existed). Called when the database is opened. */
+    void EnsureRangeIndex();
+
+    /** Test only: removes the range index and its marker, which leaves the
+     *  database as one written before the index existed. */
+    void DropRangeIndexForTest();
     
     /** Get water prices for currency in time range */
     std::vector<WaterPriceMeasurement> GetWaterPricesInRange(
