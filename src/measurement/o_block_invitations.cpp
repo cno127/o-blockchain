@@ -74,7 +74,9 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
     std::vector<int> asked;
     int asking{0};
     for (const InvitationDraw& draw : draws) {
-        asked.push_back(InvitationsWanted(draw.measurements_in_window, draw.invitations_in_window));
+        // What is wanted, less what is already out and may still be answered.
+        const int wanted{InvitationsWanted(draw.measurements_in_window, draw.invitations_in_window)};
+        asked.push_back(std::max(0, wanted - std::min(wanted, std::max(draw.open_invitations, 0))));
         if (asked.back() > 0) ++asking;
     }
     if (asking == 0) return invitations;
@@ -125,8 +127,15 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
             return static_cast<int>(std::min<size_t>(measurement_db.CountInvitesInRange(type, fiat, from, previous_block_time),
                                                      std::numeric_limits<int>::max()));
         }};
-        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water, made(MeasurementType::WATER_PRICE)});
-        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates, made(MeasurementType::EXCHANGE_RATE)});
+        // The invitations still out: not served, made in the last 72 hours (the longest time to answer).
+        const int64_t answerable_from{previous_block_time - INVITE_ANSWER_SECONDS_OFFLINE};
+        const auto out{[&](MeasurementType type) {
+            return static_cast<int>(std::min<size_t>(
+                measurement_db.CountOpenInvitesInRange(type, fiat, answerable_from, std::numeric_limits<int64_t>::max()),
+                std::numeric_limits<int>::max()));
+        }};
+        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water, made(MeasurementType::WATER_PRICE), out(MeasurementType::WATER_PRICE)});
+        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates, made(MeasurementType::EXCHANGE_RATE), out(MeasurementType::EXCHANGE_RATE)});
     }
     return DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height);
 }

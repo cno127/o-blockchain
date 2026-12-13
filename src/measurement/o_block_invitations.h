@@ -58,8 +58,13 @@ class CIdentityUserDB;
  *
  * The share measured (invitations sent against measurements received, per
  * currency) sizes the sends: decided 13 December 2026. An invitation still
- * open, which may yet be answered, counts as sent and not answered; the
- * invitations already out are not subtracted from what a draw asks for.
+ * open, which may yet be answered, counts as sent and not answered.
+ *
+ * The invitations already out are subtracted from what a draw asks for
+ * (decided 13 December 2026): out means it has not served and was made in the
+ * last INVITE_ANSWER_SECONDS_OFFLINE (72 hours, the longest time to answer),
+ * for this currency and this kind. So a block sends what is wanted beyond
+ * what is still out, and nothing when as many are out as are wanted.
  *
  * The figures below are settings, generous on purpose for a test network and
  * for the beginning, when blocks carry little else (13 December 2026: "for
@@ -102,6 +107,7 @@ struct InvitationDraw {
     std::vector<CPubKey> pool;     //!< the eligible users of the currency
     int measurements_in_window{0}; //!< measurements of this kind stored in the day
     int invitations_in_window{0};  //!< invitations of this kind made in the day
+    int open_invitations{0};       //!< invitations of this kind still out: not served, made in the last 72 hours
 };
 
 /** The invitations of a block from its draws. Pure: reads nothing else. The

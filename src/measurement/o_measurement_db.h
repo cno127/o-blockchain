@@ -28,6 +28,7 @@ static constexpr uint8_t DB_WATER_BY_CURRENCY = 'W';  // Index: currency -> meas
 static constexpr uint8_t DB_EXCHANGE_BY_PAIR = 'E';   // Index: currency pair -> measurement IDs
 static constexpr uint8_t DB_INVITE_BY_USER = 'I';     // Index: user -> invite IDs
 static constexpr uint8_t DB_INVITE_BY_LANE = 'J';     // Index: kind and currency, by date -> invite IDs
+static constexpr uint8_t DB_INVITE_OPEN_BY_LANE = 'K'; // The same, for the invitations that have not served
 static constexpr uint8_t DB_MEASUREMENT_STATS = 's';  // Statistics
 static constexpr uint8_t DB_MEASUREMENT_VERSION = 'v'; // Database version
 
@@ -129,8 +130,13 @@ public:
      *  index below, not the records. */
     size_t CountInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const;
 
+    /** The same count for the invitations that have not served (is_used false).
+     *  Whether one can still be answered is for the caller to say with the window. */
+    size_t CountOpenInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const;
+
     /** The index of the invitations: one small key per invitation (kind and
-     *  currency, date, id), kept beside the records by every write and erase.
+     *  currency, date, id), and a second one while it has not served, kept
+     *  beside the records by every write and erase.
      *  This builds it for a database that has none. Called when the database
      *  is opened. Returns how many invitations it indexed: none when the index
      *  was already there. */
