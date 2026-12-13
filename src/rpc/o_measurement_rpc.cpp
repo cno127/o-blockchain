@@ -1007,6 +1007,7 @@ static RPCHelpMan submitwaterpricewithvalidation()
             measurement.measurement_id = GetRandHash();
             measurement.currency_code = currency;
             measurement.price = WaterPriceFromFiat(price); // rounded, not cut: 1.15 is 1,150,000
+            measurement.price_per_liter = measurement.price; // this command takes a price per liter
             measurement.source = source;
             measurement.timestamp = request.params[6].isNull() ? GetTime() : request.params[6].getInt<int64_t>();
             measurement.block_height = 0; // Will be set when mined

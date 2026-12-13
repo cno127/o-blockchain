@@ -30,6 +30,7 @@
 #include <node/miner.h>
 #include <pow.h>
 #include <primitives/block.h>
+#include <primitives/o_container.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -42,6 +43,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <utility>
@@ -458,6 +460,62 @@ BOOST_AUTO_TEST_CASE(a_water_price_of_thousands_of_fiat_units_is_valid)
     BOOST_CHECK(!water.IsValid());
     water.price = -1;
     BOOST_CHECK(!water.IsValid());
+}
+
+// A water price measured on a bottle that is not a liter, in a block: the
+// record keeps what was paid and for what, and the price of one liter.
+BOOST_AUTO_TEST_CASE(a_bottle_that_is_not_a_liter_is_stored_per_liter)
+{
+    const int64_t block_time{TipTime() + 600};
+    StoreInvite(uint256{21}, m_user, /*expires=*/block_time + DAY);
+    StoreInvite(uint256{22}, m_user, /*expires=*/block_time + DAY);
+    StoreInvite(uint256{23}, m_user, /*expires=*/block_time + DAY);
+    SetMockTime(block_time);
+
+    // 1.69 for 33.8 US fluid ounces (0.99958 L).
+    auto us_bottle{Water(uint256{21}, m_user, block_time - 50)};
+    us_bottle.price = 1'690'000;
+    us_bottle.container_quantity = 33'800;
+    us_bottle.container_unit = static_cast<uint8_t>(OTransactions::ContainerUnit::US_FLUID_OUNCE);
+    BOOST_REQUIRE(us_bottle.IsValid());
+    // 1.425 for 950 mL.
+    auto metric_bottle{Water(uint256{22}, m_user, block_time - 40)};
+    metric_bottle.price = 1'425'000;
+    metric_bottle.container_quantity = 950'000;
+    metric_bottle.container_unit = static_cast<uint8_t>(OTransactions::ContainerUnit::MILLILITER);
+    BOOST_REQUIRE(metric_bottle.IsValid());
+    // Half a liter: not the container measured.
+    auto half_liter{Water(uint256{23}, m_user, block_time - 30)};
+    half_liter.container_quantity = 500;
+    BOOST_REQUIRE(!half_liter.IsValid());
+
+    // Three transactions in one block, each spending the change of the one before.
+    const CMutableTransaction first{Carry(us_bottle.ToScript())};
+    CMutableTransaction second{Carry(metric_bottle.ToScript())};
+    second.vin[0].prevout = COutPoint{first.GetHash(), 1};
+    second.vout[1].nValue -= 10000;
+    CMutableTransaction third{Carry(half_liter.ToScript())};
+    third.vin[0].prevout = COutPoint{second.GetHash(), 1};
+    third.vout[1].nValue -= 20000;
+    BOOST_REQUIRE(Submit(NewBlock({first, second, third}, block_time)));
+
+    const auto us_record{OMeasurement::g_measurement_db->ReadWaterPrice(us_bottle.GetHash())};
+    BOOST_REQUIRE(us_record.has_value());
+    BOOST_CHECK_EQUAL(us_record->price, 1'690'000);
+    BOOST_CHECK_EQUAL(us_record->price_per_liter, 1'690'701);
+    BOOST_CHECK_EQUAL(us_record->volume_unit, "US fl oz");
+    BOOST_CHECK(std::abs(us_record->volume - 33.8) < 1e-9);
+    const auto metric_record{OMeasurement::g_measurement_db->ReadWaterPrice(metric_bottle.GetHash())};
+    BOOST_REQUIRE(metric_record.has_value());
+    BOOST_CHECK_EQUAL(metric_record->price_per_liter, 1'500'000);
+    BOOST_CHECK_EQUAL(metric_record->volume_unit, "mL");
+    // The block is valid; the half liter is skipped like any measurement the rules do not accept.
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(half_liter.GetHash()).has_value());
+
+    // The average of the two is per liter: (1.690701 + 1.5) / 2.
+    const auto average{OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidenceAt("USD", 7, block_time)};
+    BOOST_REQUIRE(average.has_value());
+    BOOST_CHECK_MESSAGE(std::abs(average->value - 1.5953505) < 1e-9, "the average is " + std::to_string(average->value));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

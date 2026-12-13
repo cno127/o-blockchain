@@ -459,6 +459,18 @@ BOOST_AUTO_TEST_CASE(the_average_is_per_liter_whatever_the_container)
     // The same price per liter five times: no spread at all.
     BOOST_CHECK_MESSAGE(std::abs(g_measurement_system.CalculateVolatility(MeasurementType::WATER_PRICE, "USD", 7)) < 1e-9,
                         "five bottles at one price per liter are given as a spread of prices");
+    // A new price is judged against that average per liter too, not by what was paid for its container.
+    WaterPriceMeasurement right_per_liter;
+    right_per_liter.currency_code = "USD";
+    right_per_liter.price = 1'200'000;           // a small container
+    right_per_liter.price_per_liter = 1'500'000; // at the going price per liter
+    right_per_liter.timestamp = now;
+    BOOST_CHECK(g_measurement_system.PerformAutomatedValidation(right_per_liter).result != AutomatedValidationResult::FAILED_GAUSSIAN);
+    WaterPriceMeasurement wrong_per_liter{right_per_liter};
+    wrong_per_liter.price = 1'500'000;           // the going price, but
+    wrong_per_liter.price_per_liter = 1'200'000; // for more than a liter: 20% under
+    BOOST_CHECK(g_measurement_system.PerformAutomatedValidation(wrong_per_liter).result == AutomatedValidationResult::FAILED_GAUSSIAN);
+    SetMockTime(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -134,6 +134,12 @@ bool CWaterPriceMeasurementData::IsValid() const {
     if (price <= 0 || price > MAX_PRICE) {
         return false;
     }
+
+    // One container of about a liter, in a unit the node knows, and a price
+    // per liter that can be worked out from the two.
+    if (!IsContainerAccepted(container_quantity, container_unit) || !PricePerLiter().has_value()) {
+        return false;
+    }
     
     if (!measurer.IsUserKey()) {
         return false;
@@ -164,7 +170,7 @@ bool CWaterPriceMeasurementData::IsValid() const {
 
 uint256 CWaterPriceMeasurementData::GetHash() const {
     HashWriter ss{};
-    ss << currency_code << price << measurer << timestamp << invite_id << proof_type << proof_data;
+    ss << currency_code << price << container_quantity << container_unit << measurer << timestamp << invite_id << proof_type << proof_data;
     return ss.GetHash();
 }
 

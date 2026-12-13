@@ -267,11 +267,13 @@ static RPCHelpMan submitwaterpricetx()
         "This transaction will be validated and stored by all nodes.\n",
         {
             {"currency_code", RPCArg::Type::STR, RPCArg::Optional::NO, "Currency code (USD, EUR, JPY, etc.)"},
-            {"price", RPCArg::Type::STR, RPCArg::Optional::NO, "Price * 1,000,000 (6 decimal places, numeric string or number)"},
+            {"price", RPCArg::Type::STR, RPCArg::Optional::NO, "Price paid for the container * 1,000,000 (6 decimal places, numeric string or number)"},
             {"invite_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Measurement invitation ID"},
             {"proof_type", RPCArg::Type::STR, RPCArg::Optional::NO, "'url' or 'gps_photo'"},
             {"proof_data", RPCArg::Type::STR, RPCArg::Optional::NO, "URL or GPS coords + photo hash"},
             {"measurer_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key that signs, hex: the key this wallet's user is verified with and was invited on. Default = a new key of this wallet, which is no verified user's key: the measurement is then refused."},
+            {"container_quantity", RPCArg::Type::STR, RPCArg::Default{"1"}, "Size of the container the price was paid for, in container_unit, at most three decimals (33.8). One container of about a liter: 0.9 L to 1.1 L."},
+            {"container_unit", RPCArg::Type::STR, RPCArg::Default{"L"}, "L, mL, US fl oz, UK fl oz, US pint, UK pint, US quart, UK quart, US gal or UK gal. The US and the UK ounce, pint, quart and gallon are different sizes: name the system."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
@@ -280,7 +282,9 @@ static RPCHelpMan submitwaterpricetx()
                 {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
                 {RPCResult::Type::STR, "type", "Transaction type (WATER_PRICE)"},
                 {RPCResult::Type::STR, "currency", "Currency measured"},
-                {RPCResult::Type::NUM, "price", "Price value"},
+                {RPCResult::Type::NUM, "price", "Price paid for the container, in fiat units"},
+                {RPCResult::Type::STR, "container", "The container, as read (for instance \"33.800 US fl oz\")"},
+                {RPCResult::Type::NUM, "price_per_liter", "Price of one liter, in fiat units (kept to six decimals, rounded down): what the averages use"},
                 {RPCResult::Type::STR, "proof_type", "Proof type"},
                 {RPCResult::Type::STR_HEX, "measurer", "Public key that signed"},
                 {RPCResult::Type::STR_HEX, "measurement_id", "Id of this measurement, the one a validation names"},
@@ -288,6 +292,7 @@ static RPCHelpMan submitwaterpricetx()
         },
         RPCExamples{
             HelpExampleCli("submitwaterpricetx", "\"USD\" 1500000 \"abc123...\" \"url\" \"https://walmart.com/water\"")
+            + HelpExampleCli("submitwaterpricetx", "\"USD\" 1690000 \"abc123...\" \"url\" \"https://walmart.com/water\" \"02ab...\" 33.8 \"US fl oz\"")
             + HelpExampleRpc("submitwaterpricetx", "\"USD\", 1500000, \"abc123...\", \"url\", \"https://walmart.com/water\"")
         },
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
@@ -315,6 +320,25 @@ static RPCHelpMan submitwaterpricetx()
             data.proof_type = request.params[3].get_str();
             data.proof_data = request.params[4].get_str();
             data.timestamp = GetTime();
+
+            // The container the price was paid for. Not given: one liter.
+            if (request.params.size() > 6 && !request.params[6].isNull()) {
+                if (!ParseFixedPoint(request.params[6].getValStr(), 3, &data.container_quantity)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "container_quantity must be a number with at most three decimals, for instance 33.8");
+                }
+            }
+            if (request.params.size() > 7 && !request.params[7].isNull()) {
+                const auto unit{ParseContainerUnit(request.params[7].get_str())};
+                if (!unit) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "container_unit must be one of: L, mL, US fl oz, UK fl oz, US pint, UK pint, US quart, UK quart, US gal, UK gal. "
+                                                              "A fluid ounce, pint, quart or gallon needs its system: the US and the UK ones are not the same size.");
+                }
+                data.container_unit = *unit;
+            }
+            if (!IsContainerAccepted(data.container_quantity, data.container_unit)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("The container measured is one container of %d mL to %d mL (about a liter); this one is not.",
+                                                                    CONTAINER_MIN_MILLILITERS, CONTAINER_MAX_MILLILITERS));
+            }
             
             // The key that signs. It must be the key the measurer is verified with: a
             // measurement or a validation is refused unless its signer is a verified user.
@@ -370,6 +394,8 @@ static RPCHelpMan submitwaterpricetx()
             // Add extra info
             result.pushKV("currency", data.currency_code);
             result.pushKV("price", data.GetPriceAsDouble());
+            result.pushKV("container", strprintf("%d.%03d %s", data.container_quantity / CONTAINER_QUANTITY_UNITS, data.container_quantity % CONTAINER_QUANTITY_UNITS, ContainerUnitName(data.container_unit)));
+            result.pushKV("price_per_liter", static_cast<double>(data.PricePerLiter().value_or(0)) / 1000000.0);
             result.pushKV("proof_type", data.proof_type);
             result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));
             result.pushKV("measurement_id", data.GetHash().GetHex());

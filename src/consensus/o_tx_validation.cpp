@@ -189,10 +189,11 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     measurement.measurement_id = data.GetHash();
     measurement.submitter = data.measurer.GetPubKey();
     measurement.currency_code = data.currency_code;
-    measurement.price = data.price;  // millionths of the fiat unit, as carried (WATER_PRICE_UNITS)
-    measurement.volume = 1.0;  // Normalized to 1 liter
-    measurement.volume_unit = "L";
-    measurement.price_per_liter = data.price;
+    measurement.price = data.price;  // paid for the container; millionths of the fiat unit, as carried (WATER_PRICE_UNITS)
+    measurement.volume = static_cast<double>(data.container_quantity) / OTransactions::CONTAINER_QUANTITY_UNITS; // for display
+    measurement.volume_unit = OTransactions::ContainerUnitName(data.container_unit);
+    // What every average reads: the price of one liter, in whole numbers.
+    measurement.price_per_liter = data.PricePerLiter().value_or(0);
     measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
     measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
     measurement.proof_image_hash = "";  // Could extract from GPS proof data
