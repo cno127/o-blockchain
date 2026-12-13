@@ -376,8 +376,6 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/o_user_verification_rpc.cpp
   rpc/o_currency_rpc.cpp
   rpc/o_layer2_rpc.cpp
-         # rpc/o_currency_lifecycle_rpc.cpp  # Temporarily disabled due to RPC API changes
-         # rpc/o_brightid_rpc.cpp  # Temporarily disabled due to RPC API changes
   rpc/output_script.cpp
   rpc/rawtransaction.cpp
   rpc/server.cpp
