@@ -33,6 +33,13 @@ inline constexpr int64_t WATER_PRICE_UNITS{1'000'000};
 inline double WaterPriceToFiat(int64_t stored_price) { return static_cast<double>(stored_price) / WATER_PRICE_UNITS; }
 inline int64_t WaterPriceFromFiat(double fiat_price) { return std::llround(fiat_price * WATER_PRICE_UNITS); }
 
+/** The time an invited user has to answer, counted from the time of the block
+ *  that carries the invitation (decided 13 December 2026, "I think 24 hours
+ *  for online measurement and 72 for offline"). The last second counts.
+ *  Online: the proof is a link. Offline: a picture and a place. */
+inline constexpr int64_t INVITE_ANSWER_SECONDS_ONLINE{24 * 60 * 60};
+inline constexpr int64_t INVITE_ANSWER_SECONDS_OFFLINE{72 * 60 * 60};
+
 /** Measurement Type Enumeration */
 enum class MeasurementType : uint8_t {
     WATER_PRICE = 0,
@@ -106,6 +113,7 @@ struct WaterPriceMeasurement {
     double volume;                   // Volume of container (e.g., 1.0, 0.95, 33.8): for display, no rule reads it
     std::string volume_unit;         // Its unit, as primitives/o_container.h names it ("L", "mL", "US fl oz", ...)
     int64_t price_per_liter;         // Price of ONE LITER, same scale as `price`: WHAT EVERY AVERAGE READS
+    int64_t volume_microliters;      // The container in millionths of a liter, rounded down (33.8 US fl oz = 999,585)
     std::string location;            // Geographic location (for offline measurements)
     std::string source_url;          // Source URL (for online measurements)
     std::string proof_image_hash;    // IPFS or SHA256 hash of proof image
@@ -120,7 +128,7 @@ struct WaterPriceMeasurement {
     
     WaterPriceMeasurement() 
         : measurement_id(), submitter(), currency_code(), price(0), volume(1.0), 
-          volume_unit("L"), price_per_liter(0), location(),
+          volume_unit("L"), price_per_liter(0), volume_microliters(1'000'000), location(),
           source_url(), proof_image_hash(), timestamp(0), block_height(0), is_validated(false),
           confidence_score(0.0), invite_id(), source(MeasurementSource::USER_ONLINE) {}
     
@@ -131,7 +139,7 @@ struct WaterPriceMeasurement {
         uint8_t source_val = static_cast<uint8_t>(obj.source);
         
         READWRITE(obj.measurement_id, obj.submitter, obj.currency_code, obj.price,
-                  volume_int, obj.volume_unit, obj.price_per_liter,
+                  volume_int, obj.volume_unit, obj.price_per_liter, obj.volume_microliters,
                   obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp, obj.block_height,
                   obj.is_validated, obj.validators, confidence_int, obj.invite_id,
                   source_val, obj.auto_validation);
@@ -378,7 +386,7 @@ namespace Rewards {
 namespace Config {
     static constexpr int WATER_AVERAGE_TIME_LAPSE = 30;              // Days for water price average
     static constexpr int EXCHANGE_AVERAGE_TIME_LAPSE = 7;            // Days for exchange rate average
-    static constexpr int INVITE_EXPIRATION_DAYS = 7;                 // Invites expire after 7 days
+    static constexpr int INVITE_EXPIRATION_DAYS = 3;                 // The hand command 'createinvites' only (nothing it makes reaches the chain); on the chain: INVITE_ANSWER_SECONDS_*
     static constexpr int MIN_VALIDATORS_REQUIRED = 3;                // Minimum validators for confidence
     static constexpr double GAUSSIAN_STD_THRESHOLD = 2.0;            // Standard deviations for outliers
     

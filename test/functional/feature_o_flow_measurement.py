@@ -190,6 +190,8 @@ class OFlowMeasurement(BitcoinTestFramework):
             # Worked out here, apart from the node, from the definition of the US gallon:
             # 231 cubic inches of 2.54 cm, 128 fluid ounces to the gallon.
             liters = Fraction("33.8") * 231 * Fraction("0.254") ** 3 / 128
+            expect(abs(float(r["container_liters"]) - int(liters * 1000000) / 1000000) < 1e-9,
+                   f"the wallet gives a container of {r['container_liters']} liters, not {float(liters):.6f}")
             per_liter = int(Fraction(1690000) / liters)
             expect(per_liter == 1690701, f"this test computes {per_liter}")
             expect(abs(float(r["price_per_liter"]) * 1000000 - per_liter) < 0.001,
@@ -210,6 +212,17 @@ class OFlowMeasurement(BitcoinTestFramework):
             return value
         flow.check("WP-08", "a bottle of 33.8 US fluid ounces is averaged at its price per liter, the same on both nodes",
                    non_metric_bottle, needs=["WP-07"])
+
+        def invitation_serves_once():
+            # The invitation of WP-01 has carried its measurement: a second one with it is not counted.
+            before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            r = wb.submitwaterpricetx("USD", "1550000", invite_id, "url", "https://example.org/water-again", measurer_pubkey)
+            mine_quietly(wb, r["tx_hex"])
+            after = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
+            expect(after == before, f"a second measurement with the same invitation was counted ({before} -> {after})")
+            return "not counted"
+        flow.check("WP-09", "a second water price with an invitation that has served is not counted",
+                   invitation_serves_once, needs=["WP-08"])
 
         # ---- exchange rate -----------------------------------------------------------------------
         def create_rate():

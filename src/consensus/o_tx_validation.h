@@ -195,15 +195,17 @@ bool ProcessMeasurementInvite(
  * @param type The kind of measurement submitted: the invitation must be for that kind
  * @param currency The currency measured: when the invitation names a currency, it must be this one
  * @param other_currency For an exchange rate, the second currency of the pair (or empty)
- * @param block_time Time of the block: the invitation must not have expired by then
- * @return true if the invitation covers this measurement and has not expired
+ * @param block_time Time of the block: the answer must be in time by then
+ * @param offline The measurement is an offline one (a picture and a place as proof): 72 hours to
+ *        answer from the block that carried the invitation, instead of 24 for an online one
+ * @return true if the invitation covers this measurement, has not served and is answered in time
  *
  * An O currency and its fiat currency are one lane: an invitation for "USD"
  * covers "USD" and "OUSD".
  */
 bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
                                    OMeasurement::MeasurementType type, const std::string& currency,
-                                   const std::string& other_currency, int64_t block_time);
+                                   const std::string& other_currency, int64_t block_time, bool offline = false);
 
 /**
  * Validate water price proof

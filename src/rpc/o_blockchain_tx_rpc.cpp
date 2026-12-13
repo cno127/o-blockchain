@@ -284,6 +284,7 @@ static RPCHelpMan submitwaterpricetx()
                 {RPCResult::Type::STR, "currency", "Currency measured"},
                 {RPCResult::Type::NUM, "price", "Price paid for the container, in fiat units"},
                 {RPCResult::Type::STR, "container", "The container, as read (for instance \"33.800 US fl oz\")"},
+                {RPCResult::Type::NUM, "container_liters", "The container in liters (kept to six decimals, rounded down)"},
                 {RPCResult::Type::NUM, "price_per_liter", "Price of one liter, in fiat units (kept to six decimals, rounded down): what the averages use"},
                 {RPCResult::Type::STR, "proof_type", "Proof type"},
                 {RPCResult::Type::STR_HEX, "measurer", "Public key that signed"},
@@ -395,6 +396,7 @@ static RPCHelpMan submitwaterpricetx()
             result.pushKV("currency", data.currency_code);
             result.pushKV("price", data.GetPriceAsDouble());
             result.pushKV("container", strprintf("%d.%03d %s", data.container_quantity / CONTAINER_QUANTITY_UNITS, data.container_quantity % CONTAINER_QUANTITY_UNITS, ContainerUnitName(data.container_unit)));
+            result.pushKV("container_liters", static_cast<double>(ContainerMicroliters(data.container_quantity, data.container_unit).value_or(0)) / 1000000.0);
             result.pushKV("price_per_liter", static_cast<double>(data.PricePerLiter().value_or(0)) / 1000000.0);
             result.pushKV("proof_type", data.proof_type);
             result.pushKV("measurer", HexStr(data.measurer.GetPubKey()));

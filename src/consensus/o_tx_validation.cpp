@@ -16,6 +16,7 @@
 #include <util/time.h>
 #include <util/strencodings.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace OConsensus {
@@ -194,6 +195,7 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     measurement.volume_unit = OTransactions::ContainerUnitName(data.container_unit);
     // What every average reads: the price of one liter, in whole numbers.
     measurement.price_per_liter = data.PricePerLiter().value_or(0);
+    measurement.volume_microliters = OTransactions::ContainerMicroliters(data.container_quantity, data.container_unit).value_or(0); // for the record
     measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
     measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
     measurement.proof_image_hash = "";  // Could extract from GPS proof data
@@ -254,7 +256,8 @@ bool ProcessWaterPriceMeasurement(
     
     // Validate measurement invitation
     if (!ValidateMeasurementInvitation(data.invite_id, data.measurer.GetPubKey(),
-                                       OMeasurement::MeasurementType::WATER_PRICE, data.currency_code, "", block_time)) {
+                                       OMeasurement::MeasurementType::WATER_PRICE, data.currency_code, "", block_time,
+                                       /*offline=*/data.proof_type == "gps_photo")) {
         LogPrintf("O Validation: Invalid or expired measurement invitation\n");
         return false;
     }
@@ -272,8 +275,14 @@ bool ProcessWaterPriceMeasurement(
         const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height)};
         
         OJournalWaterPrice(measurement.measurement_id);
+        OJournalInvite(data.invite_id);
         if (!OMeasurement::g_measurement_db->WriteWaterPrice(measurement.measurement_id, measurement)) {
             LogPrintf("O Validation: Failed to write water price to database\n");
+            return false;
+        }
+        // An invitation serves once. (Removing the block puts it back: it is in the journal.)
+        if (!OMeasurement::g_measurement_db->MarkInviteUsed(data.invite_id)) {
+            LogPrintf("O Validation: Failed to mark the invitation used\n");
             return false;
         }
         
@@ -320,8 +329,14 @@ bool ProcessExchangeRateMeasurement(
         const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height)};
         
         OJournalExchangeRate(measurement.measurement_id);
+        OJournalInvite(data.invite_id);
         if (!OMeasurement::g_measurement_db->WriteExchangeRate(measurement.measurement_id, measurement)) {
             LogPrintf("O Validation: Failed to write exchange rate to database\n");
+            return false;
+        }
+        // An invitation serves once.
+        if (!OMeasurement::g_measurement_db->MarkInviteUsed(data.invite_id)) {
+            LogPrintf("O Validation: Failed to mark the invitation used\n");
             return false;
         }
         
@@ -406,7 +421,7 @@ std::string CurrencyLane(const std::string& code)
 
 bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
                                    OMeasurement::MeasurementType type, const std::string& currency,
-                                   const std::string& other_currency, int64_t block_time) {
+                                   const std::string& other_currency, int64_t block_time, bool offline) {
     if (!OMeasurement::g_measurement_db) {
         return false;
     }
@@ -439,6 +454,14 @@ bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& meas
     
     // Not expired at the time of the block (not at the time on this node's clock)
     if (invite->expires_at < block_time) {
+        return false;
+    }
+
+    // Answered in time: 24 hours for an online measurement, 72 for an offline
+    // one, from the time of the block that carried the invitation. Not before
+    // that block either.
+    const int64_t time_to_answer{offline ? OMeasurement::INVITE_ANSWER_SECONDS_OFFLINE : OMeasurement::INVITE_ANSWER_SECONDS_ONLINE};
+    if (block_time < invite->created_at || block_time - invite->created_at > time_to_answer) {
         return false;
     }
     
@@ -675,11 +698,14 @@ bool ProcessMeasurementInvite(
     }
     
     invite.currency_code = data.currency_code;
-    invite.created_at = data.created_at;
-    invite.expires_at = data.expires_at;
+    // Dated by the block that carries it, not by what its sender wrote: the
+    // time to answer runs from here, the same on every node. An invitation may
+    // say it ends sooner than the rule allows; it does not get longer.
+    invite.created_at = block_time;
+    invite.expires_at = std::min(data.expires_at, block_time + OMeasurement::INVITE_ANSWER_SECONDS_OFFLINE);
     invite.is_used = false;
     invite.is_expired = (data.expires_at < block_time);
-    invite.block_height = data.block_height;
+    invite.block_height = height;
     
     // Store invitation
     OJournalInvite(data.invite_id);
