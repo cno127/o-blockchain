@@ -348,6 +348,16 @@ BOOST_AUTO_TEST_CASE(an_undo_that_cannot_finish_changes_nothing)
     const double trust_before{user.trust_score};
     user.trust_score = trust_before + 0.25;
     BOOST_REQUIRE(OConsensus::g_brightid_db->WriteUser(USER_KEY, user));
+    const CPubKey other_key{GenerateRandomKey().GetPubKey()}; // and linked to another address
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses(USER_KEY, HexStr(other_key)));
+    // a user the block created: putting it back means erasing it
+    const std::string new_user_key{"state_on_accept_created_user"};
+    OConsensus::OJournalUser(new_user_key);
+    VerifiedUser created;
+    created.brightid_address = new_user_key;
+    created.status = BrightIDStatus::VERIFIED;
+    created.is_active = true;
+    BOOST_REQUIRE(OConsensus::g_brightid_db->WriteUser(new_user_key, created));
     OConsensus::OJournalWaterPrice(measurement_id);
     OMeasurement::WaterPriceMeasurement m{};
     m.measurement_id = measurement_id;
@@ -358,11 +368,14 @@ BOOST_AUTO_TEST_CASE(an_undo_that_cannot_finish_changes_nothing)
     OConsensus::OJournalEnd();
     const auto applied{StateHashes()};
     BOOST_REQUIRE(applied != before);
+    BOOST_REQUIRE(OConsensus::g_brightid_db->GetOAddress(USER_KEY) == HexStr(other_key));
 
     auto away{std::move(OMeasurement::g_measurement_db)};
     BOOST_REQUIRE(!OMeasurement::g_measurement_db);
     BOOST_CHECK(!OConsensus::UndoOBlockState(block_hash));
     BOOST_CHECK_EQUAL(OConsensus::g_brightid_db->ReadUser(USER_KEY)->trust_score, trust_before + 0.25); // not put back alone
+    BOOST_CHECK(OConsensus::g_brightid_db->ReadUser(new_user_key).has_value());                         // not erased alone
+    BOOST_CHECK(OConsensus::g_brightid_db->GetOAddress(USER_KEY) == HexStr(other_key));                 // the block's link still there
     BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == applied.first);
     BOOST_CHECK(OConsensus::g_brightid_db->ReadBlockJournal(block_hash).has_value()); // the journal is kept
     OMeasurement::g_measurement_db = std::move(away);
@@ -371,6 +384,8 @@ BOOST_AUTO_TEST_CASE(an_undo_that_cannot_finish_changes_nothing)
     // With the database back, the same undo puts everything back.
     BOOST_CHECK(OConsensus::UndoOBlockState(block_hash));
     BOOST_CHECK_EQUAL(OConsensus::g_brightid_db->ReadUser(USER_KEY)->trust_score, trust_before);
+    BOOST_CHECK(!OConsensus::g_brightid_db->ReadUser(new_user_key).has_value());
+    BOOST_CHECK(OConsensus::g_brightid_db->GetOAddress(USER_KEY) == HexStr(m_user));
     BOOST_CHECK(StateHashes() == before);
     BOOST_CHECK(!OConsensus::g_brightid_db->ReadBlockJournal(block_hash).has_value());
 }

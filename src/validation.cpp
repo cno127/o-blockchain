@@ -3120,14 +3120,18 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
             LogError("DisconnectTip(): DisconnectBlock %s failed\n", pindexDelete->GetBlockHash().ToString());
             return false;
         }
-        bool flushed = view.Flush();
-        assert(flushed);
         // O Blockchain (#15): put back what this block wrote to the identity and
         // measurement databases. Not done in DisconnectBlock(), which VerifyDB
-        // also calls on a scratch view at every startup.
+        // also calls on a scratch view at every startup. Done BEFORE the coins
+        // leave this scratch view: if the records cannot be put back, the block
+        // stays, coins and records, and the node stops rather than go on with
+        // databases that no longer match its chain.
         if (!OConsensus::UndoOBlockState(pindexDelete->GetBlockHash())) {
-            LogError("DisconnectTip(): O state of block %s not fully undone\n", pindexDelete->GetBlockHash().ToString());
+            LogError("DisconnectTip(): O state of block %s cannot be undone\n", pindexDelete->GetBlockHash().ToString());
+            return FatalError(m_chainman.GetNotifications(), state, _("Failed to undo the O state of a block. See debug.log."));
         }
+        bool flushed = view.Flush();
+        assert(flushed);
     }
     LogDebug(BCLog::BENCH, "- Disconnect block: %.2fms\n",
              Ticks<MillisecondsDouble>(SteadyClock::now() - time_start));
@@ -3259,14 +3263,18 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
                  Ticks<MillisecondsDouble>(time_3 - time_2),
                  Ticks<SecondsDouble>(m_chainman.time_connect_total),
                  Ticks<MillisecondsDouble>(m_chainman.time_connect_total) / m_chainman.num_blocks_total);
+        // O Blockchain (#15): the block passed every check; now, and only now,
+        // write what its O transactions say. A transaction the O rules do not
+        // accept is skipped and does not refuse the block. A failure to STORE
+        // is another matter: what was written is put back, the block's coins
+        // never leave this scratch view, and the node stops. The block is
+        // connected again, from the start, when the node runs again.
+        if (!OConsensus::ApplyOBlockState(blockConnecting, pindexNew)) {
+            LogError("ConnectTip(): O state of block %s could not be stored\n", pindexNew->GetBlockHash().ToString());
+            return FatalError(m_chainman.GetNotifications(), state, _("Failed to store the O state of a block. See debug.log."));
+        }
         bool flushed = view.Flush();
         assert(flushed);
-        // O Blockchain (#15): the block is valid and its coins are applied; now,
-        // and only now, write what its O transactions say. As before, a failure
-        // on an individual O transaction does not refuse the block.
-        if (!OConsensus::ApplyOBlockState(blockConnecting, pindexNew)) {
-            LogPrintf("O Blockchain: Failed to process O transactions at height %d\n", pindexNew->nHeight);
-        }
     }
     const auto time_4{SteadyClock::now()};
     m_chainman.time_flush += time_4 - time_3;
