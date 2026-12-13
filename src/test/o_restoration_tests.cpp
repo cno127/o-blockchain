@@ -616,4 +616,65 @@ BOOST_AUTO_TEST_CASE(many_contracts_keep_the_books_balanced)
     BOOST_CHECK(created > 0);
 }
 
+// A budget is a cap: whatever the contracts do, the payments of a category
+// never exceed its cap at the price of the contracts. (Two-model review, 13
+// December 2026: a contract that ended after being paid in part gave its whole
+// reservation back, so the same budget could be paid for again without end.)
+
+// The first stage is paid, then the contract is left to expire, again and again.
+BOOST_AUTO_TEST_CASE(a_budget_is_not_paid_twice_through_expired_contracts)
+{
+    const Quantity cap{1000};
+    Budget b{MakeBudget(TREES, cap)};
+    Units paid_reference{0};
+    int contracts{0};
+    for (int64_t time = 1000; time < 1000 + 60 * 10000; time += 10000) {
+        Contract c;
+        Quantity q{cap};
+        Result r{Result::OVER_BUDGET};
+        while (q > 0 && (r = Accept(b, TreeTerms(), "OEUR", q, time, time + 5000, c)) == Result::OVER_BUDGET) q = q * 7 / 10;
+        if (q == 0) break;
+        BOOST_REQUIRE(r == Result::OK);
+        ++contracts;
+        BOOST_REQUIRE(SubmitClaim(c, q, time + 100) == Result::OK);
+        BOOST_REQUIRE(ConfirmAll(c, b, q, ONE, time + 200).paid); // 30% of the price
+        BOOST_REQUIRE(Expire(c, b, time + 5000) == Result::OK);
+        paid_reference += c.paid_reference;
+        BOOST_REQUIRE(CheckBudget(b));
+    }
+    BOOST_CHECK(contracts >= 2);
+    BOOST_CHECK_MESSAGE(paid_reference <= cap * TreeTerms().price_per_unit,
+                        "paid " << paid_reference << " for a budget worth " << cap * TreeTerms().price_per_unit << " over " << contracts << " contracts");
+}
+
+// Two stages are paid in full, then the last one is verified for one tree:
+// the contract is complete with one tree restored.
+BOOST_AUTO_TEST_CASE(a_budget_is_not_paid_twice_through_contracts_that_end_small)
+{
+    const Quantity cap{1000};
+    Budget b{MakeBudget(TREES, cap)};
+    Units paid_reference{0};
+    int contracts{0};
+    for (int64_t time = 1000; time < 1000 + 60 * 10000; time += 10000) {
+        Contract c;
+        Quantity q{cap};
+        Result r{Result::OVER_BUDGET};
+        while (q > 0 && (r = Accept(b, TreeTerms(), "OEUR", q, time, time + 5000, c)) == Result::OVER_BUDGET) q = q * 7 / 10;
+        if (q == 0) break;
+        BOOST_REQUIRE(r == Result::OK);
+        ++contracts;
+        for (int stage = 0; stage < 3; ++stage) {
+            const Quantity claim{stage < 2 ? q : 1};
+            BOOST_REQUIRE(SubmitClaim(c, claim, time + 100 + stage * 100) == Result::OK);
+            BOOST_REQUIRE(ConfirmAll(c, b, claim, ONE, time + 150 + stage * 100).paid);
+        }
+        BOOST_REQUIRE(c.state == State::COMPLETED);
+        paid_reference += c.paid_reference;
+        BOOST_REQUIRE(CheckBudget(b));
+    }
+    BOOST_CHECK(contracts >= 2);
+    BOOST_CHECK_MESSAGE(paid_reference <= cap * TreeTerms().price_per_unit,
+                        "paid " << paid_reference << " for a budget worth " << cap * TreeTerms().price_per_unit << " over " << contracts << " contracts");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
