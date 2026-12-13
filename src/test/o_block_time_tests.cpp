@@ -933,16 +933,21 @@ BOOST_AUTO_TEST_CASE(a_measurement_must_be_signed_by_the_invited_user)
     // Not signed: one byte where the signature goes.
     auto not_signed{Water(water_invite, m_user, t0 + 102)};
     not_signed.signature = {0x01};
+    // An exchange rate signed by the invited user, then changed.
+    auto changed_rate{rate_of(t0 + 103)};
+    changed_rate.exchange_rate = 7'000'000;
+    BOOST_REQUIRE(changed_rate.IsValid());
     for (const auto& data : {forged, changed, not_signed}) BOOST_REQUIRE(data.IsValid());
 
     SetMockTime(t0 + 600);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(forged.ToScript()), chain.Carry(changed.ToScript()), chain.Carry(not_signed.ToScript()),
-                                   chain.Carry(forged_rate.ToScript())}, t0 + 600)));
+                                   chain.Carry(forged_rate.ToScript()), chain.Carry(changed_rate.ToScript())}, t0 + 600)));
     const auto& db{*OMeasurement::g_measurement_db};
     BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(forged.GetHash()).has_value(), "a water price signed by somebody else than the invited user was stored");
     BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(changed.GetHash()).has_value(), "a water price changed after it was signed was stored");
     BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(not_signed.GetHash()).has_value(), "a water price that is not signed was stored");
     BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(forged_rate.GetHash()).has_value(), "an exchange rate signed by somebody else than the invited user was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(changed_rate.GetHash()).has_value(), "an exchange rate changed after it was signed was stored");
     BOOST_CHECK_MESSAGE(!db.ReadInvite(water_invite)->is_used, "the water price invitation was used by a measurement that is not the invited user's");
     BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the exchange rate invitation was used by a measurement that is not the invited user's");
 
