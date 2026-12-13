@@ -97,6 +97,19 @@ void AddRate(CMeasurementDB& db, int n, int64_t when)
     BOOST_REQUIRE(db.WriteExchangeRate(m.measurement_id, m));
 }
 
+//! An invitation as a block stored it, dated `when`.
+void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = MeasurementType::WATER_PRICE, const std::string& currency = "USD")
+{
+    MeasurementInvite invite;
+    invite.invite_id = Id("invite" + currency + std::to_string(static_cast<int>(type)), n);
+    invite.invited_user = Key(1);
+    invite.type = type;
+    invite.currency_code = currency;
+    invite.created_at = when;
+    invite.expires_at = when + 72 * HOUR;
+    BOOST_REQUIRE(db.WriteInvite(invite.invite_id, invite));
+}
+
 int Count(const std::vector<CMeasurementInviteData>& invitations, uint8_t kind, const std::string& currency)
 {
     return static_cast<int>(std::count_if(invitations.begin(), invitations.end(), [&](const CMeasurementInviteData& i) {
@@ -394,6 +407,40 @@ BOOST_AUTO_TEST_CASE(a_block_is_refused_unless_it_carries_exactly_its_invitation
 
     OConsensus::g_brightid_db = std::move(previous_identity);
     g_measurement_db = std::move(previous_measurements);
+}
+
+// The share of invitations answered is measured, per currency and per kind:
+// the measurements stored in the day against the invitations made in the day.
+// What is missing of the day's number is divided by that share.
+//
+// Before: the share was a fixed setting, one answer for two invitations.
+BOOST_AUTO_TEST_CASE(the_measured_share_of_answers_sizes_the_sends)
+{
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    // 190 water prices in the day: 10 missing.
+    for (int n = 1; n <= 190; ++n) AddWater(measurements, n, NOW - HOUR);
+    // 380 invitations made in the day for those 190 answers: one answer for two invitations, 20 to send.
+    for (int n = 1; n <= 380; ++n) AddInvite(measurements, n, NOW - 2 * HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 20);
+    // 760 invitations for the same 190 answers: one answer for four, 40 to send.
+    for (int n = 381; n <= 760; ++n) AddInvite(measurements, n, NOW - 3 * HOUR);
+    const int one_for_four{Count(Invitations(), 0x02, "USD")};
+    BOOST_CHECK_MESSAGE(one_for_four == 40, "one answer for four invitations and 10 measurements missing: " << one_for_four << " invitations sent, not 40");
+
+    // What does not count for the water prices of the dollar: the invitations of
+    // the other kind, of another currency, and those older than the day.
+    for (int n = 1; n <= 300; ++n) {
+        AddInvite(measurements, n, NOW - HOUR, MeasurementType::EXCHANGE_RATE, "USD");
+        AddInvite(measurements, n, NOW - HOUR, MeasurementType::WATER_PRICE, "MXN");
+        AddInvite(measurements, 5000 + n, NOW - 24 * HOUR - 1);
+    }
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), one_for_four);
+    // The first and the last second of the day count. (190 answers for 798 invitations: 10 * 798 / 190 = 42;
+    // for 836: 44.)
+    for (int n = 1; n <= 38; ++n) AddInvite(measurements, 6000 + n, NOW - 24 * HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 42);
+    for (int n = 1; n <= 38; ++n) AddInvite(measurements, 7000 + n, NOW);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
