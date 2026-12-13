@@ -3,6 +3,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <measurement/o_measurement_db.h>
+
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
 #include <measurement/measurement_system.h>
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
@@ -272,6 +277,147 @@ BOOST_AUTO_TEST_CASE(measurement_db_erase_operations)
     
     // Verify removed
     BOOST_CHECK(!db->ReadWaterPrice(m.measurement_id).has_value());
+}
+
+// ===== Range queries (two-model review, 13 December 2026) =====
+// Every block asks, for every currency, for the measurements of the last seven
+// days. Each such query read and decoded every record of the table.
+
+static WaterPriceMeasurement RangeWater(int n, const std::string& currency, int64_t when)
+{
+    WaterPriceMeasurement m;
+    m.measurement_id = MakeTestUint256(n);
+    m.currency_code = currency;
+    m.price = 1'500'000 + n;
+    m.price_per_liter = m.price;
+    m.volume = 1.0;
+    m.volume_unit = "L";
+    m.timestamp = when;
+    return m;
+}
+
+static ExchangeRateMeasurement RangeRate(int n, const std::string& from, const std::string& to, int64_t when)
+{
+    ExchangeRateMeasurement m;
+    m.measurement_id = MakeTestUint256(n);
+    m.from_currency = from;
+    m.to_currency = to;
+    m.exchange_rate = 1.5;
+    m.timestamp = when;
+    return m;
+}
+
+BOOST_AUTO_TEST_CASE(a_range_query_reads_only_its_own_records)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    for (int i = 0; i < 300; ++i) {
+        const auto w{RangeWater(i + 1, "USD", 1000 + i)};
+        BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+        const auto e{RangeRate(i + 1, "OUSD", "USD", 1000 + i)};
+        BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    }
+    for (int i = 0; i < 3; ++i) {
+        const auto w{RangeWater(1000 + i, "ISK", 5000 + i)};
+        BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+    }
+    for (int i = 0; i < 2; ++i) {
+        const auto e{RangeRate(1000 + i, "OISK", "ISK", 5000 + i)};
+        BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    }
+
+    // Another currency's 300 records are not read.
+    uint64_t before{db->RangeRecordsRead()};
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("ISK", 5000, 5002).size(), 3U);
+    BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 3U);
+
+    // Nor the records of the same currency outside the window.
+    before = db->RangeRecordsRead();
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 1290, 1299).size(), 10U);
+    BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 10U);
+
+    before = db->RangeRecordsRead();
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OISK", "ISK", 5000, 5001).size(), 2U);
+    BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 2U);
+
+    before = db->RangeRecordsRead();
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 1000, 1004).size(), 5U);
+    BOOST_CHECK_EQUAL(db->RangeRecordsRead() - before, 5U);
+}
+
+// The answers are the ones a filter over every record gives, in the same order
+// (by record id), whatever the window: its two ends included, an empty window,
+// times before 1970, currencies whose codes start alike.
+BOOST_AUTO_TEST_CASE(a_range_query_returns_what_a_full_filter_returns)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const std::vector<std::string> currencies{"USD", "EUR", "US", "USDX"};
+    std::vector<WaterPriceMeasurement> water;
+    std::vector<ExchangeRateMeasurement> rates;
+    for (int i = 0; i < 400; ++i) {
+        const int64_t when{(static_cast<int64_t>(i) * 7919) % 500 - 20};
+        water.push_back(RangeWater(i + 1, currencies[i % 4], when));
+        BOOST_REQUIRE(db->WriteWaterPrice(water.back().measurement_id, water.back()));
+        rates.push_back(RangeRate(i + 1, "O" + currencies[i % 4], currencies[(i / 4) % 4], when));
+        BOOST_REQUIRE(db->WriteExchangeRate(rates.back().measurement_id, rates.back()));
+    }
+    const std::vector<std::pair<int64_t, int64_t>> windows{{0, 499}, {-20, -1}, {-1000, 1000}, {100, 100}, {250, 300}, {300, 250}, {479, 479}, {480, 9000}};
+    for (const auto& [start, end] : windows) {
+        for (const auto& currency : currencies) {
+            std::vector<uint256> expected;
+            for (const auto& m : water) {
+                if (m.currency_code == currency && m.timestamp >= start && m.timestamp <= end) expected.push_back(m.measurement_id);
+            }
+            std::sort(expected.begin(), expected.end());
+            std::vector<uint256> got;
+            for (const auto& m : db->GetWaterPricesInRange(currency, start, end)) got.push_back(m.measurement_id);
+            BOOST_CHECK_MESSAGE(got == expected, "water " << currency << " " << start << ".." << end << ": " << got.size() << " records, expected " << expected.size());
+
+            for (const auto& to : currencies) {
+                std::vector<uint256> expected_rates;
+                for (const auto& m : rates) {
+                    if (m.from_currency == "O" + currency && m.to_currency == to && m.timestamp >= start && m.timestamp <= end) expected_rates.push_back(m.measurement_id);
+                }
+                std::sort(expected_rates.begin(), expected_rates.end());
+                std::vector<uint256> got_rates;
+                for (const auto& m : db->GetExchangeRatesInRange("O" + currency, to, start, end)) got_rates.push_back(m.measurement_id);
+                BOOST_CHECK_MESSAGE(got_rates == expected_rates, "rate O" << currency << "/" << to << " " << start << ".." << end << ": " << got_rates.size() << " records, expected " << expected_rates.size());
+            }
+        }
+    }
+}
+
+// A record written again with another time or currency is found where it now
+// belongs and nowhere else; an erased record is found nowhere; and a database
+// emptied again holds what a new one holds.
+BOOST_AUTO_TEST_CASE(a_range_query_follows_a_rewrite_and_an_erase)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+
+    auto w{RangeWater(1, "USD", 100)};
+    BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 200).size(), 1U);
+    w.timestamp = 900;
+    BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 200).size(), 0U);
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 800, 1000).size(), 1U);
+    w.currency_code = "EUR";
+    BOOST_REQUIRE(db->WriteWaterPrice(w.measurement_id, w));
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", 0, 1000).size(), 0U);
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("EUR", 0, 1000).size(), 1U);
+
+    auto e{RangeRate(2, "OUSD", "USD", 100)};
+    BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    e.timestamp = 900;
+    BOOST_REQUIRE(db->WriteExchangeRate(e.measurement_id, e));
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 0, 200).size(), 0U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 800, 1000).size(), 1U);
+
+    BOOST_REQUIRE(db->EraseWaterPrice(w.measurement_id));
+    BOOST_REQUIRE(db->EraseExchangeRate(e.measurement_id));
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("EUR", 0, 1000).size(), 0U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", 0, 1000).size(), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

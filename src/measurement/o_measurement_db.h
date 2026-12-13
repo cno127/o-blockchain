@@ -5,6 +5,7 @@
 #ifndef BITCOIN_MEASUREMENT_O_MEASUREMENT_DB_H
 #define BITCOIN_MEASUREMENT_O_MEASUREMENT_DB_H
 
+#include <atomic>
 #include <dbwrapper.h>
 #include <measurement/measurement_system.h>
 #include <sync.h>
@@ -34,6 +35,8 @@ class CMeasurementDB {
 private:
     std::unique_ptr<CDBWrapper> m_db;
     mutable RecursiveMutex m_db_mutex;
+    //! Records read and decoded by the two range queries since start.
+    mutable std::atomic<uint64_t> m_range_records_read{0};
     
 public:
     explicit CMeasurementDB(size_t cache_size, bool memory_only = false, bool wipe_data = false);
@@ -55,6 +58,11 @@ public:
 
     /** Hash of every record of the database (tests: nothing left behind) */
     uint256 GetStateHash() const;
+
+    /** Records read and decoded by GetWaterPricesInRange and GetExchangeRatesInRange
+     *  since this object was made. For tests: a range query must read the records
+     *  it returns, not the whole table. */
+    uint64_t RangeRecordsRead() const { return m_range_records_read; }
     
     /** Get water prices for currency in time range */
     std::vector<WaterPriceMeasurement> GetWaterPricesInRange(

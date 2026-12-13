@@ -105,6 +105,7 @@ std::vector<WaterPriceMeasurement> CMeasurementDB::GetWaterPricesInRange(
         
         WaterPriceMeasurement measurement;
         if (iterator->GetValue(measurement)) {
+            ++m_range_records_read;
             if (measurement.currency_code == currency &&
                 measurement.timestamp >= start_time &&
                 measurement.timestamp <= end_time) {
@@ -192,6 +193,7 @@ std::vector<ExchangeRateMeasurement> CMeasurementDB::GetExchangeRatesInRange(
         
         ExchangeRateMeasurement measurement;
         if (iterator->GetValue(measurement)) {
+            ++m_range_records_read;
             if (measurement.from_currency == from_currency &&
                 measurement.to_currency == to_currency &&
                 measurement.timestamp >= start_time &&
