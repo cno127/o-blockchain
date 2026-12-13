@@ -421,4 +421,44 @@ BOOST_AUTO_TEST_CASE(statistics_count_what_is_stored)
     BOOST_CHECK_EQUAL(g_measurement_system.GetTotalMeasurementCount(), 10U);
 }
 
+// 1 O is the price of ONE LITER of water. Water is sold in containers that are
+// not exactly a liter (0.95 L, a US quart, 33.8 US fluid ounces), so a record
+// keeps the price paid and the price per liter. Every average is per liter.
+// Before: the averages read the price of the container.
+BOOST_AUTO_TEST_CASE(the_average_is_per_liter_whatever_the_container)
+{
+    using namespace OMeasurement;
+    const int64_t now{TipTime()};
+    SetMockTime(now);
+    // Five bottles, all at 1.50 a liter, none of them a liter.
+    const struct { double volume; const char* unit; int64_t paid; } bottles[]{
+        {0.95, "L", 1'425'000},        // 1.425 for 0.95 L
+        {1.1, "L", 1'650'000},         // 1.65 for 1.1 L
+        {900.0, "mL", 1'350'000},      // 1.35 for 900 mL
+        {1.0, "US quart", 1'419'529},  // 0.946352946 L
+        {33.8, "US fl oz", 1'499'378}, // 0.999585299 L
+    };
+    for (const auto& bottle : bottles) {
+        WaterPriceMeasurement w;
+        w.measurement_id = uint256{m_next_id++};
+        w.currency_code = "USD";
+        w.price = bottle.paid;
+        w.volume = bottle.volume;
+        w.volume_unit = bottle.unit;
+        w.price_per_liter = 1'500'000;
+        w.timestamp = now - 10;
+        w.is_validated = true;
+        BOOST_REQUIRE(g_measurement_db->WriteWaterPrice(w.measurement_id, w));
+    }
+    const auto with_confidence{g_measurement_system.GetAverageWaterPriceWithConfidenceAt("USD", 7, now)};
+    BOOST_REQUIRE(with_confidence.has_value());
+    BOOST_CHECK_MESSAGE(std::abs(with_confidence->value - 1.5) < 1e-9, "the average is " + std::to_string(with_confidence->value) + ", not 1.5 a liter");
+    const auto plain{g_measurement_system.GetAverageWaterPrice("USD", 7)};
+    BOOST_REQUIRE(plain.has_value());
+    BOOST_CHECK_MESSAGE(std::abs(*plain - 1.5) < 1e-9, "the average is " + std::to_string(*plain) + ", not 1.5 a liter");
+    // The same price per liter five times: no spread at all.
+    BOOST_CHECK_MESSAGE(std::abs(g_measurement_system.CalculateVolatility(MeasurementType::WATER_PRICE, "USD", 7)) < 1e-9,
+                        "five bottles at one price per liter are given as a spread of prices");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
