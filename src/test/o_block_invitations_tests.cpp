@@ -396,4 +396,92 @@ BOOST_AUTO_TEST_CASE(a_block_is_refused_unless_it_carries_exactly_its_invitation
     g_measurement_db = std::move(previous_measurements);
 }
 
+// ---------------------------------------------------------------------------
+// The table of users is read once, and again only after a user changed.
+//
+// Before: every pool of a block read the whole table (the miner three times
+// for one block: when it builds the block, tests it and adds it), and the
+// recipients of a mint read it once more per stable currency (independent
+// review of 14 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(the_table_of_users_is_read_once_until_a_user_changes)
+{
+    for (int n = 1; n <= 30; ++n) AddUser(identity, n, n % 3 == 0 ? "MEX:OMXN" : "USA:OUSD");
+    const auto read_since{[&](uint64_t start) { return identity.UserTableScansForTesting() - start; }};
+    const auto dollar_pool{[&] { return EligibleMeasurersByCurrency(identity, NOW)["OUSD"]; }};
+
+    // The pools of a block three times, the pool of one currency, and the users of two currencies for a mint.
+    uint64_t start{identity.UserTableScansForTesting()};
+    const auto pools{EligibleMeasurersByCurrency(identity, NOW)};
+    BOOST_CHECK(EligibleMeasurersByCurrency(identity, NOW) == pools);
+    BOOST_CHECK(EligibleMeasurersByCurrency(identity, NOW) == pools);
+    const auto one_pool{EligibleMeasurers(identity, "OUSD", NOW)};
+    const auto dollars{identity.FindUsersByBirthCurrency("OUSD")};
+    const auto pesos{identity.FindUsersByBirthCurrency("OMXN")};
+    BOOST_CHECK_MESSAGE(read_since(start) <= 1, "the table of users was read " << read_since(start) << " times for six questions, not once");
+    BOOST_CHECK_EQUAL(pools.at("OUSD").size(), 20U);
+    BOOST_CHECK_EQUAL(pools.at("OMXN").size(), 10U);
+    BOOST_CHECK(one_pool == pools.at("OUSD"));
+
+    // What is answered is what the table holds, in the order of the table (the draw of a mint starts from that order).
+    std::vector<CPubKey> dollars_in_table, pesos_in_table;
+    for (const auto& [user_key, user] : identity.GetAllUsers()) {
+        if (!user.IsVerified() || !user.is_active) continue;
+        const auto linked{identity.GetOAddress(user_key)};
+        if (!linked) continue;
+        const std::vector<unsigned char> bytes{ParseHex(*linked)};
+        const CPubKey key{bytes.begin(), bytes.end()};
+        if (user.context_id == "USA:OUSD") dollars_in_table.push_back(key);
+        if (user.context_id == "MEX:OMXN") pesos_in_table.push_back(key);
+    }
+    BOOST_CHECK(dollars == dollars_in_table);
+    BOOST_CHECK(pesos == pesos_in_table);
+    BOOST_CHECK(identity.FindUsersByBirthCurrency("OEUR").empty());
+
+    // Writing the journal of a block or the status of a currency changes no user: nothing is read again.
+    start = identity.UserTableScansForTesting();
+    BOOST_REQUIRE(identity.WriteBlockJournal(uint256{5}, {0x00}));
+    BOOST_REQUIRE(identity.WriteCurrencyStatus("OUSD", {0x01}));
+    BOOST_REQUIRE(identity.EraseCurrencyStatus("OUSD"));
+    BOOST_REQUIRE(identity.EraseBlockJournal(uint256{5}));
+    BOOST_CHECK(EligibleMeasurersByCurrency(identity, NOW) == pools);
+    BOOST_CHECK(identity.FindUsersByBirthCurrency("OUSD") == dollars);
+    BOOST_CHECK_MESSAGE(read_since(start) == 0, "the table of users was read again (" << read_since(start) << " times) though no user changed");
+
+    // Every way a user changes is seen at once, by the pools and by the users of a mint.
+    const auto seen{[&](size_t expected, const std::string& after) {
+        BOOST_CHECK_MESSAGE(dollar_pool().size() == expected, "the pool has " << dollar_pool().size() << " users, not " << expected << ", after " << after);
+        const size_t for_mint{identity.FindUsersByBirthCurrency("OUSD").size()};
+        BOOST_CHECK_MESSAGE(for_mint == expected, "a mint would see " << for_mint << " users, not " << expected << ", after " << after);
+    }};
+    seen(20, "nothing");
+    AddUser(identity, 101); // a new user, and its key
+    seen(21, "a new user");
+    auto user1{*identity.ReadUser("p:user1")};
+    user1.is_active = false;
+    BOOST_REQUIRE(identity.WriteUser("p:user1", user1));
+    seen(20, "a user written as not active");
+    BOOST_REQUIRE(identity.UnlinkAddresses("p:user2"));
+    seen(19, "a key unlinked");
+    BOOST_REQUIRE(identity.LinkAddresses("p:user2", HexStr(Key(2))));
+    seen(20, "a key linked");
+    BOOST_REQUIRE(identity.EraseUser("p:user4"));
+    seen(19, "a user erased");
+    auto user5{*identity.ReadUser("p:user5")};
+    user5.status = BrightIDStatus::EXPIRED;
+    BOOST_REQUIRE(identity.BatchWriteUsers({{"p:user5", user5}}));
+    seen(18, "a user written in a batch");
+    BOOST_REQUIRE(identity.BatchEraseUsers({"p:user7"}));
+    seen(17, "a user erased in a batch");
+    BOOST_REQUIRE(identity.UpdateUserStatus("p:user8", BrightIDStatus::FAILED));
+    seen(16, "a status updated");
+
+    // A time at which fewer verifications run: asked of the same reading, answered for that time.
+    AddUser(identity, 102, "USA:OUSD", /*expires=*/NOW + HOUR);
+    start = identity.UserTableScansForTesting();
+    BOOST_CHECK_EQUAL(EligibleMeasurersByCurrency(identity, NOW)["OUSD"].size(), 17U);
+    BOOST_CHECK_EQUAL(EligibleMeasurersByCurrency(identity, NOW + HOUR + 1)["OUSD"].size(), 16U);
+    BOOST_CHECK_MESSAGE(read_since(start) <= 1, "the table of users was read " << read_since(start) << " times for two times of block, not once");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

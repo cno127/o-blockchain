@@ -419,9 +419,16 @@ std::vector<VerifiedUser> CIdentityUserDB::GetUsersByStatus(BrightIDStatus statu
     return users_by_status;
 }
 
+uint64_t CIdentityUserDB::UserTableScansForTesting() const
+{
+    LOCK(m_db_mutex);
+    return m_user_table_scans;
+}
+
 std::vector<std::pair<std::string, VerifiedUser>> CIdentityUserDB::GetAllUsers() const
 {
     LOCK(m_db_mutex);
+    ++m_user_table_scans;
     
     std::vector<std::pair<std::string, VerifiedUser>> all_users;
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
@@ -591,6 +598,7 @@ std::vector<std::string> CIdentityUserDB::FindExpiringUsers(int64_t days_until_e
 std::vector<CPubKey> CIdentityUserDB::FindUsersByBirthCurrency(const std::string& birth_currency) const
 {
     LOCK(m_db_mutex);
+    ++m_user_table_scans;
     
     std::vector<CPubKey> matching_users;
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());

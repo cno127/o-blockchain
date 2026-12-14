@@ -37,6 +37,8 @@ class CIdentityUserDB {
 private:
     std::unique_ptr<CDBWrapper> m_db;
     mutable RecursiveMutex m_db_mutex;
+    //! How many times the whole table of users was read (see UserTableScansForTesting).
+    mutable uint64_t m_user_table_scans{0};
     
 public:
     explicit CIdentityUserDB(size_t cache_size, bool memory_only = false, bool wipe_data = false);
@@ -149,6 +151,9 @@ public:
     
     /** Find users by birth currency (for stabilization rewards) */
     std::vector<CPubKey> FindUsersByBirthCurrency(const std::string& birth_currency) const;
+
+    /** Test equipment: how many times the whole table of users was read since this database was opened. */
+    uint64_t UserTableScansForTesting() const;
     
     /** Get birth currency for a user by their public key (for measurement rewards) */
     std::optional<std::string> GetBirthCurrencyByPubKey(const CPubKey& pubkey) const;
