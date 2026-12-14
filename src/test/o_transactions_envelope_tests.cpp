@@ -15,6 +15,9 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+#include <string>
+
 using namespace OTransactions;
 
 BOOST_FIXTURE_TEST_SUITE(o_transactions_envelope_tests, BasicTestingSetup)
@@ -229,6 +232,91 @@ BOOST_AUTO_TEST_CASE(legacy_opcode_form_envelope_rejected)
     BOOST_CHECK(!CUserVerificationData::FromScript(s, p));
     BOOST_CHECK(IsOTransaction(WrapInTx(s)));                 // prefix still matches...
     BOOST_CHECK(!GetOTxType(WrapInTx(s)).has_value());        // ...but type never parses
+}
+
+// ---------------------------------------------------------------------------
+// A reported exchange rate has a ceiling, and the texts a measurement or a
+// validation carries have a size limit.
+//
+// Before: a rate only had to be above zero (a water price has had a ceiling
+// since #67), and a proof or the notes of a validation could be of any size:
+// the journal that puts a block's records back cannot be read above 32 MiB
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_rate_and_the_texts_of_a_message_have_a_limit)
+{
+    // An exchange rate: at most one billion fiat units for one O (10^15 millionths), as a water price.
+    CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = DummyPubKey();
+    rate.timestamp = 1757600000;
+    rate.invite_id = uint256::ONE;
+    rate.proof_data = "https://example.org/rate";
+    rate.signature = DummySig();
+    BOOST_REQUIRE(rate.IsValid());
+    {
+        auto r{rate};
+        r.exchange_rate = int64_t{1'000'000'000'000'000};
+        BOOST_CHECK_MESSAGE(r.IsValid(), "a rate of one billion fiat units for one O is refused");
+        r.exchange_rate = int64_t{1'000'000'000'000'000} + 1;
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "a rate above one billion fiat units for one O is accepted");
+        r.exchange_rate = std::numeric_limits<int64_t>::max();
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "the largest number a rate can hold is accepted");
+    }
+    {
+        auto r{rate};
+        r.proof_data = "https://" + std::string(492, 'x'); // 500 bytes
+        BOOST_CHECK_MESSAGE(r.IsValid(), "an exchange rate with a proof of 500 bytes is refused");
+        r.proof_data += 'x';
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "an exchange rate with a proof of 501 bytes is accepted");
+    }
+    {
+        // A currency code: 3 to 5 characters, as the birth currency of a user.
+        auto r{rate};
+        r.from_currency = "OUSDX";
+        BOOST_CHECK_MESSAGE(r.IsValid(), "a currency code of 5 characters is refused");
+        r.from_currency = "OUSDXX";
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "an exchange rate from a currency code of 6 characters is accepted");
+        r.from_currency = "OU";
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "an exchange rate from a currency code of 2 characters is accepted");
+        r = rate;
+        r.to_currency = std::string(100'000, 'U');
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "an exchange rate to a currency code of 100,000 characters is accepted");
+        r.to_currency = "US";
+        BOOST_CHECK_MESSAGE(!r.IsValid(), "an exchange rate to a currency code of 2 characters is accepted");
+    }
+
+    // A water price: the proof, whatever its kind.
+    CWaterPriceMeasurementData water;
+    water.currency_code = "USD";
+    water.price = 1250000;
+    water.measurer = DummyPubKey();
+    water.timestamp = 1757600000;
+    water.invite_id = uint256::ONE;
+    water.proof_type = "gps_photo";
+    water.proof_data = "48.8566,2.3522," + std::string(485, 'a'); // 500 bytes
+    water.signature = DummySig();
+    BOOST_CHECK_MESSAGE(water.IsValid(), "a water price with a proof of 500 bytes is refused");
+    water.proof_data += 'a';
+    BOOST_CHECK_MESSAGE(!water.IsValid(), "a water price with a proof of 501 bytes is accepted");
+    water.proof_data = "48.8566,2.3522,9f86d081884c7d65";
+    water.proof_type = std::string(33, 'p');
+    BOOST_CHECK_MESSAGE(!water.IsValid(), "a water price with a kind of proof of 33 characters is accepted");
+
+    // A validation: its notes.
+    CMeasurementValidationData validation;
+    validation.measurement_id = uint256::ONE;
+    validation.measurement_type = OTxType::WATER_PRICE;
+    validation.validator = DummyPubKey();
+    validation.validation_result = true;
+    validation.timestamp = 1757600000;
+    validation.validation_notes = std::string(500, 'n');
+    validation.signature = DummySig();
+    BOOST_CHECK_MESSAGE(validation.IsValid(), "a validation with notes of 500 bytes is refused");
+    validation.validation_notes += 'n';
+    BOOST_CHECK_MESSAGE(!validation.IsValid(), "a validation with notes of 501 bytes is accepted");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
