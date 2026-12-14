@@ -1373,4 +1373,68 @@ BOOST_AUTO_TEST_CASE(a_measurement_is_dated_by_the_block_that_stores_it)
     BOOST_CHECK(db.GetExchangeRatesInRange("OUSD", "USD", stored_at - 31 * DAY, stored_at + 31 * DAY).empty());
 }
 
+// ---------------------------------------------------------------------------
+// What the node reports follows the chain, not only its clock.
+//
+// A block may be dated ahead of a node's clock (up to two hours), and a
+// measurement is dated by its block. The commands that report averages and
+// recent measurements ended their window at the node's clock: a measurement
+// the node had stored was missing from what it reported until its clock
+// caught up (decided on 14 December 2026: the later of the clock and the time
+// of the last block applied).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(what_the_node_reports_follows_the_chain_not_only_its_clock)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0); // the clock of this node stays here
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+
+    // Two blocks dated one hour ahead of the clock, each with a water price; the first with an exchange rate too.
+    const int64_t first_at{t0 + HOUR}, second_at{t0 + HOUR + 600};
+    const auto water{Water(invitations[0].invite_id, m_user, first_at)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = first_at;
+    rate.invite_id = invitations[1].invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    const auto first{NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, first_at)};
+    const auto more_invitations{CoinbaseInvitations(*first)};
+    BOOST_REQUIRE_EQUAL(more_invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(first));
+    auto dearer{Water(more_invitations[0].invite_id, m_user, second_at)};
+    dearer.price = 1'800'000;
+    Sign(dearer);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(dearer.ToScript())}, second_at)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadWaterPrice(dearer.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadExchangeRate(rate.GetHash()).has_value());
+
+    const auto& system{OMeasurement::g_measurement_system};
+    const auto reported{[&](const std::string& when) {
+        const auto water_average{system.GetAverageWaterPriceWithConfidence("USD", 7)};
+        BOOST_CHECK_MESSAGE(water_average.has_value() && water_average->measurement_count == 2,
+                            "the average water price does not count the two stored water prices " << when);
+        const auto rate_average{system.GetAverageExchangeRateWithConfidence("OUSD", "USD", 7)};
+        BOOST_CHECK_MESSAGE(rate_average.has_value() && rate_average->measurement_count == 1,
+                            "the average exchange rate does not count the stored rate " << when);
+        BOOST_CHECK_MESSAGE(db.GetRecentWaterPrices("USD", 7).size() == 2U, "the recent water prices are not the two stored " << when);
+        BOOST_CHECK_MESSAGE(db.GetRecentExchangeRates("OUSD", "USD", 7).size() == 1U, "the recent exchange rates are not the one stored " << when);
+        // Two different prices: their spread is not zero.
+        BOOST_CHECK_MESSAGE(system.CalculateVolatility(OMeasurement::MeasurementType::WATER_PRICE, "USD", 7) > 0.0,
+                            "the spread of the water prices is given as zero " << when);
+    }};
+    reported("while the clock is behind the last block");
+    SetMockTime(second_at + HOUR);
+    reported("once the clock has passed the last block");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
