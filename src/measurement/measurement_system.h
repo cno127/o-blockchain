@@ -134,8 +134,10 @@ struct WaterPriceMeasurement {
     
     SERIALIZE_METHODS(WaterPriceMeasurement, obj) {
         // Convert doubles to int64_t for serialization (6 decimal precision)
-        int64_t volume_int = static_cast<int64_t>(obj.volume * 1000000);
-        int64_t confidence_int = static_cast<int64_t>(obj.confidence_score * 1000000);
+        // Rounded, not cut: a value made from a whole number of millionths is
+        // written as that number, and read back as it was.
+        int64_t volume_int = static_cast<int64_t>(std::llround(obj.volume * 1000000));
+        int64_t confidence_int = static_cast<int64_t>(std::llround(obj.confidence_score * 1000000));
         uint8_t source_val = static_cast<uint8_t>(obj.source);
         
         READWRITE(obj.measurement_id, obj.submitter, obj.currency_code, obj.price,
@@ -178,7 +180,9 @@ struct ExchangeRateMeasurement {
     
     SERIALIZE_METHODS(ExchangeRateMeasurement, obj) {
         // Convert double to int64_t for serialization (6 decimal precision)
-        int64_t exchange_rate_int = static_cast<int64_t>(obj.exchange_rate * 1000000);
+        // Rounded, not cut: a rate made from a whole number of millionths (at
+        // most MAX_RATE) is written as that number, and read back as it was.
+        int64_t exchange_rate_int = static_cast<int64_t>(std::llround(obj.exchange_rate * 1000000));
         uint8_t source_val = static_cast<uint8_t>(obj.source);
         
         READWRITE(obj.measurement_id, obj.submitter, obj.from_currency, obj.to_currency,

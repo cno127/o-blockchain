@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include <measurement/measurement_system.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
 #include <util/strencodings.h>
@@ -468,6 +469,68 @@ BOOST_AUTO_TEST_CASE(pruning_old_measurements_leaves_no_index_behind)
     BOOST_REQUIRE(db->PruneOldMeasurements(/*cutoff_timestamp=*/1000));
     BOOST_CHECK_EQUAL(db->GetWaterPriceCount(), 0U);
     BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+// ---------------------------------------------------------------------------
+// A stored exchange rate is read back as it was written.
+//
+// A rate arrives as a whole number of millionths, is kept in memory as a
+// decimal number and written as a whole number again. The writing cut the
+// decimals instead of rounding: 0.001005 was written 1004, and a record read
+// and written back (a validation does that) lost one more unit each time
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+namespace {
+template <typename Record>
+Record ReadBack(const Record& record)
+{
+    DataStream stream;
+    stream << record;
+    Record back;
+    stream >> back;
+    return back;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(a_stored_rate_is_read_back_as_it_was_written)
+{
+    // Every rate from 0.000001 to 0.2, then large ones up to the ceiling of 10^15 millionths.
+    std::vector<int64_t> millionths;
+    for (int64_t x{1}; x <= 200'000; ++x) millionths.push_back(x);
+    for (const int64_t x : {int64_t{1'000'000'000'000'000}, int64_t{999'999'999'999'999}, int64_t{123'456'789'012'345},
+                            int64_t{33'333'333'333'333}, int64_t{1'000'000'000'001}}) millionths.push_back(x);
+    size_t changed{0}, drifting{0};
+    int64_t first_changed{0};
+    for (const int64_t x : millionths) {
+        ExchangeRateMeasurement m;
+        m.exchange_rate = static_cast<double>(x) / 1000000.0; // as the node makes it from the message
+        const auto once{ReadBack(m)};
+        const auto twice{ReadBack(once)};
+        if (once.exchange_rate != m.exchange_rate) {
+            if (changed++ == 0) first_changed = x;
+        }
+        if (twice.exchange_rate != once.exchange_rate) ++drifting;
+    }
+    BOOST_CHECK_MESSAGE(changed == 0, changed << " of " << millionths.size() << " rates are not read back as written (the first: " << first_changed << " millionths)");
+    BOOST_CHECK_MESSAGE(drifting == 0, drifting << " rates change again when the record is read and written a second time");
+
+    // The size of a container, kept for display: every size from 0.001 to 40 (33.8 fl oz is 33.800).
+    size_t volumes_changed{0};
+    for (int64_t thousandths{1}; thousandths <= 40'000; ++thousandths) {
+        WaterPriceMeasurement m;
+        m.volume = static_cast<double>(thousandths) / 1000.0;
+        if (ReadBack(m).volume != m.volume) ++volumes_changed;
+    }
+    BOOST_CHECK_MESSAGE(volumes_changed == 0, volumes_changed << " of 40,000 container sizes are not read back as written");
+
+    // The confidence of a record, written the same way: every millionth from 0 to 0.2.
+    size_t confidences_changed{0};
+    for (int64_t x{0}; x <= 200'000; ++x) {
+        WaterPriceMeasurement m;
+        m.confidence_score = static_cast<double>(x) / 1000000.0;
+        if (ReadBack(m).confidence_score != m.confidence_score) ++confidences_changed;
+    }
+    BOOST_CHECK_MESSAGE(confidences_changed == 0, confidences_changed << " of 200,001 confidence values are not read back as written");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

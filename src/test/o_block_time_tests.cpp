@@ -1012,4 +1012,60 @@ BOOST_AUTO_TEST_CASE(a_validation_must_be_signed_by_its_validator)
     BOOST_CHECK(validators[0] == validator);
 }
 
+// ---------------------------------------------------------------------------
+// In a block: an exchange rate above the ceiling and a measurement with an
+// oversized proof are not stored and do not use their invitation. Both were,
+// before (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_rate_above_the_ceiling_and_an_oversized_proof_are_not_stored)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    const int64_t ceiling{1'000'000'000'000'000}; // one billion fiat units for one O, in millionths
+    const auto rate_of{[&](int64_t when, int64_t value) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = "OUSD";
+        data.to_currency = "USD";
+        data.exchange_rate = value;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = rate_invite;
+        data.proof_data = "https://example.org/ousd-usd";
+        Sign(data);
+        return data;
+    }};
+    const auto offline{[&](int64_t when, size_t proof_bytes) {
+        auto data{Water(water_invite, m_user, when)};
+        data.proof_type = "gps_photo";
+        data.proof_data = "48.8566,2.3522," + std::string(proof_bytes - 15, 'a');
+        Sign(data);
+        return data;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+
+    // Signed by the invited user, with a valid invitation: only the rate and the size are wrong.
+    const auto too_high{rate_of(t0 + 100, ceiling + 1)};
+    const auto too_long{offline(t0 + 100, 100'000)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(too_high.ToScript()), chain.Carry(too_long.ToScript())}, t0 + 600)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(too_high.GetHash()).has_value(), "an exchange rate above one billion fiat units for one O was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(too_long.GetHash()).has_value(), "a water price with a proof of 100,000 bytes was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the exchange rate invitation was used by a rate above the ceiling");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(water_invite)->is_used, "the water price invitation was used by a measurement with an oversized proof");
+
+    // At the limits: stored.
+    const auto at_ceiling{rate_of(t0 + 700, ceiling)};
+    const auto at_size{offline(t0 + 700, 500)};
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(at_ceiling.ToScript()), chain.Carry(at_size.ToScript())}, t0 + 1200)));
+    BOOST_CHECK(db.ReadExchangeRate(at_ceiling.GetHash()).has_value());
+    BOOST_CHECK(db.ReadWaterPrice(at_size.GetHash()).has_value());
+}
+
 BOOST_AUTO_TEST_SUITE_END()

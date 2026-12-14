@@ -36,6 +36,18 @@ static constexpr uint8_t O_TX_VERSION = 0x01;
 /** OP_RETURN prefix for O transactions: "OBLK" in hex */
 static const std::vector<unsigned char> O_TX_PREFIX = {0x4F, 0x42, 0x4C, 0x4B};
 
+/** Largest proof a measurement may carry, in bytes (a link, or a place and
+ *  the hash of a picture), and largest notes of a validation. A link was
+ *  already held to 500 by the check of a water price proof; nothing held the
+ *  other texts. Every message stays under the 700 bytes a node relays by
+ *  default. These are settings of the code, not decided rules. */
+static constexpr size_t MAX_PROOF_BYTES{500};
+static constexpr size_t MAX_VALIDATION_NOTES_BYTES{500};
+/** A currency code in an exchange rate: "USD", "OUSD", and one character
+ *  more, as the birth currency of a user allows. */
+static constexpr size_t MIN_CURRENCY_CODE_BYTES{3};
+static constexpr size_t MAX_CURRENCY_CODE_BYTES{5};
+
 /**
  * Generic User Verification Transaction Data
  * 
@@ -152,6 +164,13 @@ public:
  */
 class CExchangeRateMeasurementData {
 public:
+    /** Largest rate a transaction may carry: 10^15 millionths, that is one
+     *  billion fiat units for one O. The same ceiling as a water price
+     *  (decided on 13 December 2026: one O is the price of a liter of water).
+     *  It keeps later arithmetic far from the limits of a 64-bit number, and
+     *  a stored rate exact: every whole number up to it is read back as written. */
+    static constexpr int64_t MAX_RATE{CWaterPriceMeasurementData::MAX_PRICE};
+
     std::string from_currency;               // e.g., "OUSD"
     std::string to_currency;                 // e.g., "USD"
     int64_t exchange_rate;                   // Rate * 1,000,000 (6 decimal places)
