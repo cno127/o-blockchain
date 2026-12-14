@@ -1318,4 +1318,59 @@ BOOST_AUTO_TEST_CASE(the_blocks_of_a_chain_read_the_users_once)
     BOOST_CHECK_MESSAGE(read <= 1, "the table of users was read " << read << " times for two blocks, not once");
 }
 
+// ---------------------------------------------------------------------------
+// A measurement is dated by the block that stores it.
+//
+// Before: the record kept the date its sender wrote, checked only to be above
+// zero. That date decides whether the measurement counts in the 24 hours that
+// size the invitations and in the 7 days of the stability check: a sender
+// could place a measurement inside or outside any of them (independent review
+// of 13 December 2026; decided the same day: the time of the block).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_measurement_is_dated_by_the_block_that_stores_it)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const auto before{StateHashes()};
+
+    // A water price its sender dates thirty days back, and an exchange rate dated thirty days ahead.
+    const int64_t stored_at{t0 + 600};
+    const auto water{Water(invitations[0].invite_id, m_user, stored_at - 30 * DAY)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = stored_at + 30 * DAY;
+    rate.invite_id = invitations[1].invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    SetMockTime(stored_at);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, stored_at)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    const auto water_record{db.ReadWaterPrice(water.GetHash())};
+    const auto rate_record{db.ReadExchangeRate(rate.GetHash())};
+    BOOST_REQUIRE(water_record.has_value());
+    BOOST_REQUIRE(rate_record.has_value());
+    BOOST_CHECK_MESSAGE(water_record->timestamp == stored_at, "the water price is dated " << water_record->timestamp - stored_at << " seconds from the time of its block");
+    BOOST_CHECK_MESSAGE(rate_record->timestamp == stored_at, "the exchange rate is dated " << rate_record->timestamp - stored_at << " seconds from the time of its block");
+
+    // Both count in the day that ends at their block, and in no other day.
+    BOOST_CHECK_MESSAGE(db.GetWaterPricesInRange("USD", stored_at - DAY, stored_at).size() == 1U, "the water price does not count in the day that ends at its block");
+    BOOST_CHECK_MESSAGE(db.GetExchangeRatesInRange("OUSD", "USD", stored_at - DAY, stored_at).size() == 1U, "the exchange rate does not count in the day that ends at its block");
+    BOOST_CHECK_MESSAGE(db.GetWaterPricesInRange("USD", stored_at - 31 * DAY, stored_at - 29 * DAY).empty(), "the water price counts in the days its sender chose");
+    BOOST_CHECK_MESSAGE(db.GetExchangeRatesInRange("OUSD", "USD", stored_at + 29 * DAY, stored_at + 31 * DAY).empty(), "the exchange rate counts in the days its sender chose");
+
+    // Removing the block removes both, whatever their date.
+    DisconnectTip();
+    BOOST_CHECK(StateHashes() == before);
+    BOOST_CHECK(db.GetWaterPricesInRange("USD", stored_at - 31 * DAY, stored_at + 31 * DAY).empty());
+    BOOST_CHECK(db.GetExchangeRatesInRange("OUSD", "USD", stored_at - 31 * DAY, stored_at + 31 * DAY).empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
