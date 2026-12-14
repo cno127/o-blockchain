@@ -9,6 +9,7 @@
 #include <consensus/currency_disappearance_handling.h>
 #include <consensus/measurement_readiness.h>
 #include <consensus/stabilization_mining.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/currency_exchange.h>
 #include <hash.h>
 #include <logging.h>
@@ -730,6 +731,13 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
     std::vector<std::string> currencies = GetSupportedFiatCurrencies();
     
     int stability_updates = 0;
+    // What is to change is worked out first and applied at the end, so that
+    // the journal of the block is stored once for all of it, not once per currency.
+    struct StatusChange { std::string currency; double expected; double observed; double rate; int height; };
+    std::vector<StatusChange> changes;
+    const auto queue_status{[&changes](const std::string& c, double expected, double observed, double rate, int at) {
+        changes.push_back({c, expected, observed, rate, at});
+    }};
     
     // Check stability for each currency
     for (const auto& currency : currencies) {
@@ -753,7 +761,7 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
                 double theoretical_exchange_rate = observed_water_price; // Should equal water price
                 
                 // Update stability status for O currency
-                OConsensus::g_stabilization_mining.UpdateStabilityStatus(
+                queue_status(
                     o_currency, 
                     theoretical_exchange_rate, 
                     observed_exchange_rate, 
@@ -775,7 +783,7 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
                 double expected_o_water_price = 1.0; // Target: 1 O coin = 1 liter of water
                 
                 // Update stability status for O_ONLY currency
-                OConsensus::g_stabilization_mining.UpdateStabilityStatus(
+                queue_status(
                     currency, 
                     expected_o_water_price, 
                     observed_o_water_price, 
@@ -790,6 +798,13 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
         }
     }
     
+    OConsensus::OJournalNoteAhead();
+    for (const auto& change : changes) OConsensus::OJournalCurrencyStatus(change.currency);
+    OConsensus::OJournalStoreNoted();
+    for (const auto& change : changes) {
+        OConsensus::g_stabilization_mining.UpdateStabilityStatus(change.currency, change.expected, change.observed, change.rate, change.height);
+    }
+
     LogPrintf("O Measurement: Currency stability recalculation completed. Updated %d currencies.\n", stability_updates);
 }
 

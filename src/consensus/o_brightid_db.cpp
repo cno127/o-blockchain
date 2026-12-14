@@ -158,6 +158,12 @@ std::optional<std::vector<unsigned char>> CIdentityUserDB::ReadBlockJournal(cons
     return journal;
 }
 
+bool CIdentityUserDB::HasBlockJournal(const uint256& block_hash) const
+{
+    LOCK(m_db_mutex);
+    return m_db->Exists(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash));
+}
+
 bool CIdentityUserDB::EraseBlockJournal(const uint256& block_hash)
 {
     LOCK(m_db_mutex);

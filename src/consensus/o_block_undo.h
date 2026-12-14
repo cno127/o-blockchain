@@ -22,6 +22,11 @@ class CBlockIndex;
  * value it had before (or that it did not exist). The journal is stored in the
  * identity database before the record is written. Removing the block replays
  * the journal backwards and deletes it.
+ *
+ * The journal is stored once per block where it can be: the records a block's
+ * messages name are noted ahead of every write and stored together, and so
+ * are the currency statuses about to change. Each record is still written on
+ * its own.
  */
 namespace OConsensus {
 
@@ -62,6 +67,18 @@ bool UndoOBlockState(const uint256& block_hash);
  *  keeps the values noted the first time. */
 void OJournalBegin(const uint256& block_hash);
 void OJournalEnd();
+/*  OJournalBegin throws when the block has a journal that cannot be read. */
+
+/** Between these two, the OJournal* functions note without storing the
+ *  journal, and OJournalStoreNoted stores it once (if something was noted).
+ *  NO RECORD MAY BE WRITTEN BETWEEN THE TWO: an entry must be stored before
+ *  its record is. Outside an open journal both do nothing. */
+void OJournalNoteAhead();
+void OJournalStoreNoted();
+/** Test equipment: with false, OJournalNoteAhead does nothing, so every entry
+ *  is stored right before its record (what the node does for a record that
+ *  was not noted ahead). */
+void OJournalNoteAheadForTesting(bool enabled);
 
 /** Test equipment: make the n-th store of a journal from now fail the way the
  *  database does when it cannot write (it throws). 0 turns it off. */
