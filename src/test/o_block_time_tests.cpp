@@ -1214,4 +1214,89 @@ BOOST_AUTO_TEST_CASE(a_block_applied_a_second_time_adds_nothing_to_its_journal)
                         "the journal of a block changed when the block was applied a second time");
 }
 
+// ---------------------------------------------------------------------------
+// An exchange rate invitation for a currency covers one pair: the O currency
+// into its fiat currency ("OUSD" into "USD"), in that order.
+//
+// Before: it was enough that either side of the pair was the currency of the
+// invitation or its O currency. An invitation for the dollar let its holder
+// send the euro's O currency into the dollar, or the pair the other way
+// round. Such a rate was stored and used the invitation, and no average ever
+// read it: the averages and the count of the day read "OUSD" into "USD" only
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(an_exchange_rate_invitation_covers_its_own_pair_only)
+{
+    const auto kind{OMeasurement::MeasurementType::EXCHANGE_RATE};
+
+    // The check itself, on a stored invitation for the dollar.
+    const int64_t expires{TipTime() + DAY};
+    OMeasurement::MeasurementInvite stored;
+    stored.invite_id = uint256{71};
+    stored.invited_user = m_user;
+    stored.type = kind;
+    stored.currency_code = "USD";
+    stored.created_at = expires - DAY;
+    stored.expires_at = expires;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(stored.invite_id, stored));
+    const auto covers{[&](const std::string& from, const std::string& to) {
+        return OConsensus::ValidateMeasurementInvitation(stored.invite_id, m_user, kind, from, to, /*block_time=*/expires);
+    }};
+    BOOST_CHECK(covers("OUSD", "USD"));
+    BOOST_CHECK_MESSAGE(!covers("USD", "OUSD"), "the pair the other way round is covered");
+    BOOST_CHECK_MESSAGE(!covers("OEUR", "USD"), "another O currency into the dollar is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", "EUR"), "the dollar's O currency into another currency is covered");
+    BOOST_CHECK_MESSAGE(!covers("USD", "USD"), "the dollar into itself is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", "OUSD"), "the O currency into itself is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", ""), "a pair without its second currency is covered");
+    BOOST_CHECK_MESSAGE(!covers("USD", "EUR"), "the dollar into another currency is covered");
+    BOOST_CHECK(!covers("OEUR", "EUR")); // was refused already
+    // A water price invitation is not changed: the currency measured.
+    StoreInvite(uint256{72}, m_user, expires);
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(uint256{72}, m_user, OMeasurement::MeasurementType::WATER_PRICE, "USD", "", expires));
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{72}, m_user, OMeasurement::MeasurementType::WATER_PRICE, "EUR", "", expires));
+
+    // In a block, with the invitation the block drew: another pair is not stored and does not use it.
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const uint256 rate_invite{invitations[1].invite_id};
+    const auto rate_of{[&](const std::string& from, const std::string& to, int64_t when) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = from;
+        data.to_currency = to;
+        data.exchange_rate = 1'000'000;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = rate_invite;
+        data.proof_data = "https://example.org/rate";
+        Sign(data);
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+    const auto euro_into_dollar{rate_of("OEUR", "USD", t0 + 100)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(euro_into_dollar.ToScript())}, t0 + 600)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(euro_into_dollar.GetHash()).has_value(), "a rate of another pair was stored under an invitation for the dollar");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the invitation for the dollar was used by a rate of another pair");
+    const auto reversed{rate_of("USD", "OUSD", t0 + 700)};
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(reversed.ToScript())}, t0 + 1200)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(reversed.GetHash()).has_value(), "a rate the other way round was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the invitation was used by a rate the other way round");
+
+    // Its own pair: stored, and it is the one the averages read.
+    const auto own{rate_of("OUSD", "USD", t0 + 1300)};
+    SetMockTime(t0 + 1800);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(own.ToScript())}, t0 + 1800)));
+    BOOST_CHECK(db.ReadExchangeRate(own.GetHash()).has_value());
+    BOOST_CHECK(db.ReadInvite(rate_invite)->is_used);
+    BOOST_CHECK_EQUAL(db.GetExchangeRatesInRange("OUSD", "USD", t0, t0 + 1800).size(), 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
