@@ -484,4 +484,26 @@ BOOST_AUTO_TEST_CASE(the_table_of_users_is_read_once_until_a_user_changes)
     BOOST_CHECK_MESSAGE(read_since(start) <= 1, "the table of users was read " << read_since(start) << " times for two times of block, not once");
 }
 
+// The users a mint chooses its recipients from are sorted by birth currency
+// once, whatever the number of currencies asked, and again only after a user
+// changed. (A mint asks once per stable currency, for each unstable currency.)
+BOOST_AUTO_TEST_CASE(the_users_of_a_mint_are_sorted_by_currency_once)
+{
+    for (int n = 1; n <= 30; ++n) AddUser(identity, n, n % 3 == 0 ? "MEX:OMXN" : "USA:OUSD");
+    const uint64_t start{identity.UserIndexBuildsForTesting()};
+    for (int round = 0; round < 5; ++round) {
+        BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OUSD").size(), 20U);
+        BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OMXN").size(), 10U);
+        BOOST_CHECK(identity.FindUsersByBirthCurrency("OEUR").empty());
+    }
+    uint64_t sorted{identity.UserIndexBuildsForTesting() - start};
+    BOOST_CHECK_MESSAGE(sorted == 1, "the users were sorted by currency " << sorted << " times for fifteen questions, not once");
+
+    AddUser(identity, 101);
+    BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OUSD").size(), 21U);
+    BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OMXN").size(), 10U);
+    sorted = identity.UserIndexBuildsForTesting() - start;
+    BOOST_CHECK_MESSAGE(sorted == 2, "the users were sorted by currency " << sorted << " times in all after one user was added, not twice");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
