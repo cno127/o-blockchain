@@ -157,41 +157,47 @@ BOOST_FIXTURE_TEST_SUITE(o_block_invitations_tests, Databases)
 
 // The number a draw asks for: what is missing of 200 a day, divided by the
 // share of invitations answered. (Expected values worked out apart from the
-// code, in exact fractions: ceil((200 - m) / share), share = 1/2 under 20
-// invitations, else m / invitations kept between 1/100 and 1.)
+// code, in exact fractions: ceil((200 - m) / share); share = 1/2 under 20
+// invitations whose time to answer is over, else served / made kept between
+// 1/10 and 1.)
 BOOST_AUTO_TEST_CASE(how_many_a_draw_wants)
 {
-    // Too few invitations in the day to measure: one answer for two invitations.
-    BOOST_CHECK_EQUAL(InvitationsWanted(0, 0), 400);
-    BOOST_CHECK_EQUAL(InvitationsWanted(1, 0), 398);
-    BOOST_CHECK_EQUAL(InvitationsWanted(100, 0), 200);
-    BOOST_CHECK_EQUAL(InvitationsWanted(199, 0), 2);
-    BOOST_CHECK_EQUAL(InvitationsWanted(-3, 0), 400);
-    BOOST_CHECK_EQUAL(InvitationsWanted(10, 19), 380);
-    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19), 20);
-    // The number of the day is reached: nothing, whatever the share.
-    BOOST_CHECK_EQUAL(InvitationsWanted(200, 0), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(5000, 0), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(200, 1'000'000), 0);
-    // From 20 invitations in the day the share is the one measured.
-    BOOST_CHECK_EQUAL(InvitationsWanted(10, 20), 380);     // 10 for 20: one for two
-    BOOST_CHECK_EQUAL(InvitationsWanted(10, 40), 760);     // one for four
-    BOOST_CHECK_EQUAL(InvitationsWanted(100, 400), 400);
-    BOOST_CHECK_EQUAL(InvitationsWanted(190, 380), 20);
-    BOOST_CHECK_EQUAL(InvitationsWanted(190, 760), 40);
-    BOOST_CHECK_EQUAL(InvitationsWanted(150, 200), 67);    // three for four: 50 * 4 / 3, rounded up
-    BOOST_CHECK_EQUAL(InvitationsWanted(199, 300), 2);     // 300 / 199, rounded up
-    BOOST_CHECK_EQUAL(InvitationsWanted(2, 101), 9999);    // 198 * 101 / 2
+    // Too few invitations whose time is over: one answer for two.
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 0, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 0, 0), 398);
+    BOOST_CHECK_EQUAL(InvitationsWanted(100, 0, 0), 200);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 0, 0), 2);
+    BOOST_CHECK_EQUAL(InvitationsWanted(-3, 0, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19, 0), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19, 19), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 3, 3), 398);
+    // The number of the day is reached: nothing.
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 0, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(5000, 0, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 1'000'000, 0), 0);
+    // Measured, from 20 invitations whose time is over.
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 20, 10), 20);    // one for two
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 40, 10), 40);    // one for four
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 25), 40);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 75), 14);   // three for four: 10 * 4 / 3, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(150, 200, 150), 67);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 300, 199), 2);   // 300 / 199, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 1000, 333), 31); // 10 * 1000 / 333, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 11), 1819);   // 200 * 100 / 11, rounded up
     // Never above one answer per invitation.
-    BOOST_CHECK_EQUAL(InvitationsWanted(150, 150), 50);
-    BOOST_CHECK_EQUAL(InvitationsWanted(150, 149), 50);
-    BOOST_CHECK_EQUAL(InvitationsWanted(120, 100), 80);
-    // Never below one answer for a hundred invitations.
-    BOOST_CHECK_EQUAL(InvitationsWanted(1, 100), 19'900);  // one for a hundred exactly
-    BOOST_CHECK_EQUAL(InvitationsWanted(1, 101), 19'900);
-    BOOST_CHECK_EQUAL(InvitationsWanted(3, 1000), 19'700);
-    BOOST_CHECK_EQUAL(InvitationsWanted(0, 500), 20'000);
-    BOOST_CHECK_EQUAL(InvitationsWanted(0, 2'000'000'000), 20'000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 100), 10);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 150), 10);
+    // Never below one answer for ten.
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 10), 2000);   // one for ten exactly
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 9), 2000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(196, 100, 2), 40);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 0), 30);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 1), 30);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 2), 30);     // one for ten exactly
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 3), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, -5), 100);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 500, 0), 2000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 2'000'000'000, 0), 2000);
 }
 
 BOOST_AUTO_TEST_CASE(one_user_is_invited_once_for_each_kind)
@@ -546,56 +552,6 @@ BOOST_AUTO_TEST_CASE(the_users_of_a_mint_are_sorted_by_currency_once)
     BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OMXN").size(), 10U);
     sorted = identity.UserIndexBuildsForTesting() - start;
     BOOST_CHECK_MESSAGE(sorted == 2, "the users were sorted by currency " << sorted << " times in all after one user was added, not twice");
-}
-
-// The share of invitations answered is measured, per currency and per kind:
-// the measurements stored in the day against the invitations made in the day.
-// What is missing of the day's number is divided by that share.
-//
-// Before: the share was a fixed setting, one answer for two invitations.
-BOOST_AUTO_TEST_CASE(the_measured_share_of_answers_sizes_the_sends)
-{
-    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
-    // 190 water prices in the day: 10 missing.
-    for (int n = 1; n <= 190; ++n) AddWater(measurements, n, NOW - HOUR);
-    // 380 invitations made in the day for those 190 answers: one answer for two invitations, 20 to send.
-    for (int n = 1; n <= 380; ++n) AddInvite(measurements, n, NOW - 2 * HOUR);
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 20);
-    // 760 invitations for the same 190 answers: one answer for four, 40 to send.
-    for (int n = 381; n <= 760; ++n) AddInvite(measurements, n, NOW - 3 * HOUR);
-    const int one_for_four{Count(Invitations(), 0x02, "USD")};
-    BOOST_CHECK_MESSAGE(one_for_four == 40, "one answer for four invitations and 10 measurements missing: " << one_for_four << " invitations sent, not 40");
-
-    // What does not count for the water prices of the dollar: the invitations of
-    // the other kind, of another currency, and those older than the day.
-    for (int n = 1; n <= 300; ++n) {
-        AddInvite(measurements, n, NOW - HOUR, MeasurementType::EXCHANGE_RATE, "USD");
-        AddInvite(measurements, n, NOW - HOUR, MeasurementType::WATER_PRICE, "MXN");
-        AddInvite(measurements, 5000 + n, NOW - 24 * HOUR - 1);
-    }
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), one_for_four);
-    // Fewer than 20 invitations in the day: the share is not measured, one answer for two is assumed.
-    {
-        CMeasurementDB few{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
-        for (int n = 1; n <= 190; ++n) AddWater(few, n, NOW - HOUR);
-        for (int n = 1; n <= 19; ++n) AddInvite(few, n, NOW - HOUR);
-        BOOST_CHECK_EQUAL(Count(BlockInvitations(identity, few, PREVIOUS, NOW, 102), 0x02, "USD"), 20);
-        AddInvite(few, 20, NOW - HOUR); // 190 answers for 20 invitations: not above one answer per invitation, 10 to send
-        BOOST_CHECK_EQUAL(Count(BlockInvitations(identity, few, PREVIOUS, NOW, 102), 0x02, "USD"), 10);
-    }
-    // The first and the last second of the day count. (190 answers for 798 invitations: 10 * 798 / 190 = 42;
-    // for 836: 44.)
-    for (int n = 1; n <= 38; ++n) AddInvite(measurements, 6000 + n, NOW - 24 * HOUR);
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 42);
-    for (int n = 1; n <= 38; ++n) AddInvite(measurements, 7000 + n, NOW);
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
-
-    // The exchange rate draw is sized by its own two counts: 190 rates stored for the 300
-    // invitations of that kind made in the day, 10 * 300 / 190 = 16 (with the 836 water
-    // invitations it would be 44).
-    for (int n = 1; n <= 190; ++n) AddRate(measurements, n, NOW - HOUR);
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x03, "USD"), 16);
-    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 44);
 }
 
 // The invitations already out and still answerable are subtracted from what a

@@ -494,6 +494,18 @@ bool CMeasurementDB::EraseInvite(const uint256& invite_id)
     return m_db->WriteBatch(batch, true);
 }
 
+size_t CMeasurementDB::CountWaterPricesInRange(const std::string& currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_WATER_BY_CURRENCY, currency, start_time, end_time);
+}
+
+size_t CMeasurementDB::CountExchangeRatesInRange(const std::string& from_currency, const std::string& to_currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_EXCHANGE_BY_PAIR, from_currency + "/" + to_currency, start_time, end_time);
+}
+
 size_t CMeasurementDB::CountInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const
 {
     LOCK(m_db_mutex);

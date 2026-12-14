@@ -125,6 +125,13 @@ public:
     /** Erase invite */
     bool EraseInvite(const uint256& invite_id);
     
+    /** How many water prices of a currency, and how many exchange rates of a
+     *  pair, are dated in a window of time (both ends included). Read from the
+     *  range index: no record is read. The same number as the size of what
+     *  GetWaterPricesInRange / GetExchangeRatesInRange answer. */
+    size_t CountWaterPricesInRange(const std::string& currency, int64_t start_time, int64_t end_time) const;
+    size_t CountExchangeRatesInRange(const std::string& from_currency, const std::string& to_currency, int64_t start_time, int64_t end_time) const;
+
     /** How many invitations of one kind were made for a currency in a window of
      *  time (both ends included), by the date of the invitation. Reads the
      *  index below, not the records. */

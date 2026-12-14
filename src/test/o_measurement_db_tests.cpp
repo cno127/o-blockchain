@@ -714,5 +714,63 @@ BOOST_AUTO_TEST_CASE(the_invitations_that_have_not_served_are_counted_apart)
     BOOST_CHECK(db->GetStateHash() == empty);
 }
 
+// The measurements of a window of time are counted from the range index, with
+// no record read: the same number as the size of what the range query answers.
+BOOST_AUTO_TEST_CASE(measurements_are_counted_from_the_index)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const int64_t t{1'800'000'000};
+    const auto water{[&](int n, const std::string& currency, int64_t when) {
+        WaterPriceMeasurement m;
+        m.measurement_id = MakeTestUint256(7000 + n);
+        m.currency_code = currency;
+        m.timestamp = when;
+        BOOST_REQUIRE(db->WriteWaterPrice(m.measurement_id, m));
+        return m.measurement_id;
+    }};
+    const auto rate{[&](int n, const std::string& from, const std::string& to, int64_t when) {
+        ExchangeRateMeasurement m;
+        m.measurement_id = MakeTestUint256(8000 + n);
+        m.from_currency = from;
+        m.to_currency = to;
+        m.exchange_rate = 1.0;
+        m.timestamp = when;
+        BOOST_REQUIRE(db->WriteExchangeRate(m.measurement_id, m));
+        return m.measurement_id;
+    }};
+    for (int n = 0; n < 7; ++n) water(n, "USD", t + n);            // t .. t+6
+    for (int n = 0; n < 3; ++n) water(100 + n, "EUR", t + n);
+    for (int n = 0; n < 5; ++n) rate(n, "OUSD", "USD", t + n);     // t .. t+4
+    for (int n = 0; n < 2; ++n) rate(100 + n, "OEUR", "EUR", t + n);
+    rate(200, "USD", "OUSD", t);                                   // the pair the other way round is another pair
+
+    const uint64_t read_before{db->RangeRecordsRead()};
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 7U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 1, t + 5), 5U); // both ends included
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 7, t + 99), 0U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("EUR", 0, t + 99), 3U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("MXN", 0, t + 99), 0U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t, t + 4), 5U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t + 1, t + 3), 3U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OEUR", "EUR", 0, t + 99), 2U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("USD", "OUSD", 0, t + 99), 1U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "EUR", 0, t + 99), 0U);
+    BOOST_CHECK_MESSAGE(db->RangeRecordsRead() == read_before, "records were read to count them");
+    // The same numbers as the range queries.
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", t + 1, t + 5).size(), 5U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", t + 1, t + 3).size(), 3U);
+
+    // The counts follow an erase and a record written again under another date.
+    BOOST_REQUIRE(db->EraseWaterPrice(MakeTestUint256(7000)));
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 6U);
+    WaterPriceMeasurement moved{*db->ReadWaterPrice(MakeTestUint256(7001))};
+    moved.timestamp = t + 50;
+    BOOST_REQUIRE(db->WriteWaterPrice(moved.measurement_id, moved));
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 5U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 50, t + 50), 1U);
+    BOOST_REQUIRE(db->EraseExchangeRate(MakeTestUint256(8000)));
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t, t + 4), 4U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 

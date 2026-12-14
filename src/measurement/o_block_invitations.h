@@ -46,19 +46,22 @@ class CIdentityUserDB;
  *   - the measurements stored in the 24 hours that end at the block before
  *     are counted; what is missing is divided by the share of invitations
  *     answered;
- *   - that share is measured: the measurements stored in those 24 hours
- *     against the invitations made in those 24 hours, for this currency and
- *     this kind. Until MIN_INVITATIONS_FOR_MEASURED_SHARE invitations have
- *     been made in the 24 hours it is ASSUMED_ANSWERS_PER_100_INVITATIONS. It
- *     is never taken above one answer per invitation, nor below
- *     MIN_ANSWERS_PER_100_INVITATIONS;
+ *   - that share is measured on invitations whose time to answer is over:
+ *     those of this currency and this kind made in the 24 hours that ended
+ *     INVITE_ANSWER_SECONDS_OFFLINE (72 hours) before the block before. Of
+ *     those, how many served. Under MIN_INVITATIONS_FOR_MEASURED_SHARE of
+ *     them (and so for the first four days of a chain) it is
+ *     ASSUMED_ANSWERS_PER_100_INVITATIONS. It is never taken above one answer
+ *     per invitation, nor below MIN_ANSWERS_PER_100_INVITATIONS;
  *   - at most INVITATIONS_PER_DRAW, nobody twice in one draw, and at most
  *     MAX_INVITATIONS_PER_BLOCK in a block, shared equally between the draws.
  * So invitations go out at every block until the day's number is reached.
  *
- * The share measured (invitations sent against measurements received, per
- * currency) sizes the sends: decided 13 December 2026. An invitation still
- * open, which may yet be answered, counts as sent and not answered.
+ * The share is measured on invitations whose 72 hours are over (decided 13
+ * and 14 December 2026). It was measured on the invitations of the last 24
+ * hours, which had had no time to be answered: the share fell to its floor
+ * from the second block of a day. It follows a change in how people answer
+ * three days late.
  *
  * The invitations already out are subtracted from what a draw asks for
  * (decided 13 December 2026): out means it has not served and was made in the
@@ -79,12 +82,17 @@ inline constexpr int MEASUREMENT_TARGET_PER_DAY{200};
 /** The day over which the measurements stored are counted. */
 inline constexpr int64_t MEASUREMENT_TARGET_WINDOW_SECONDS{24 * 60 * 60};
 /** Of 100 invitations, how many are expected to bring a measurement, as long
- *  as too few have been made in the day to measure it. */
+ *  as too few have had their time to answer to measure it. */
 inline constexpr int ASSUMED_ANSWERS_PER_100_INVITATIONS{50};
-/** From how many invitations made in the day the share answered is measured. */
+/** From how many invitations whose time to answer is over the share answered is measured. */
 inline constexpr int MIN_INVITATIONS_FOR_MEASURED_SHARE{20};
-/** The measured share is not taken below this many answers for 100 invitations. */
-inline constexpr int MIN_ANSWERS_PER_100_INVITATIONS{1};
+/** The measured share is not taken below this many answers for 100
+ *  invitations: one for ten (decided 14 December 2026). Where nobody answers,
+ *  a currency then has at most ten times the day's number out for one kind. */
+inline constexpr int MIN_ANSWERS_PER_100_INVITATIONS{10};
+/** The invitations the share is measured on were made in a window this long,
+ *  which ends INVITE_ANSWER_SECONDS_OFFLINE before the block before. */
+inline constexpr int64_t ANSWER_SHARE_WINDOW_SECONDS{24 * 60 * 60};
 /** Most invitations of one draw (one currency, one kind, one block). */
 inline constexpr int INVITATIONS_PER_DRAW{50};
 /** Most invitations of one block, all currencies and both kinds together.
@@ -95,10 +103,11 @@ inline constexpr int64_t INVITATION_OUTPUT_MAX_WEIGHT{4 * 144};
 
 /** How many invitations a draw wants, before the limits of the pool, of the
  *  draw and of the block: what is missing of the day's number, divided by the
- *  share of invitations answered (measured from the two counts, or assumed
- *  when too few invitations were made), rounded up. Nothing once the number
- *  is reached. */
-int InvitationsWanted(int measurements_in_window, int invitations_in_window);
+ *  share of invitations answered, rounded up. The share is `settled_served`
+ *  for `settled_invitations` (the invitations whose time to answer is over,
+ *  and those of them that served), or assumed when there are too few.
+ *  Nothing once the number is reached. */
+int InvitationsWanted(int measurements_in_window, int settled_invitations, int settled_served);
 
 /** One draw: the eligible users of a currency, for one kind of measurement. */
 struct InvitationDraw {
@@ -106,7 +115,8 @@ struct InvitationDraw {
     MeasurementType type;          //!< WATER_PRICE or EXCHANGE_RATE
     std::vector<CPubKey> pool;     //!< the eligible users of the currency
     int measurements_in_window{0}; //!< measurements of this kind stored in the day
-    int invitations_in_window{0};  //!< invitations of this kind made in the day
+    int settled_invitations{0};    //!< invitations of this kind whose time to answer is over (made in the day that ended 72 hours before)
+    int settled_served{0};         //!< those of them that served
     int open_invitations{0};       //!< invitations of this kind still out: not served, made in the last 72 hours
 };
 
