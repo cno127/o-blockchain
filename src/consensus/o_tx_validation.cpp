@@ -243,7 +243,7 @@ bool ProcessUserVerification(
     return true;
 }
 
-OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height)
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time)
 {
     OMeasurement::WaterPriceMeasurement measurement;
     measurement.measurement_id = data.GetHash();
@@ -258,7 +258,9 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
     measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
     measurement.proof_image_hash = "";  // Could extract from GPS proof data
-    measurement.timestamp = data.timestamp;
+    // Dated by the block that stores it (decided 13 December 2026), not by
+    // what the sender wrote: every window of time reads this date.
+    measurement.timestamp = block_time;
     measurement.block_height = height;
     measurement.is_validated = true;  // Validated by blockchain consensus
     measurement.validators = {};  // No additional validators needed (blockchain validated)
@@ -271,7 +273,7 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     return measurement;
 }
 
-OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height)
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height, int64_t block_time)
 {
     OMeasurement::ExchangeRateMeasurement measurement;
     measurement.measurement_id = data.GetHash();
@@ -282,7 +284,9 @@ OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactio
     measurement.location = "";  // No location for exchange rates
     measurement.source_url = data.proof_data;  // URL proof
     measurement.proof_image_hash = "";
-    measurement.timestamp = data.timestamp;
+    // Dated by the block that stores it (decided 13 December 2026), not by
+    // what the sender wrote: every window of time reads this date.
+    measurement.timestamp = block_time;
     measurement.block_height = height;
     measurement.is_validated = true;  // Validated by blockchain consensus
     measurement.validators = {};  // No additional validators needed
@@ -337,7 +341,7 @@ bool ProcessWaterPriceMeasurement(
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height)};
+        const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height, block_time)};
         
         OJournalWaterPrice(measurement.measurement_id);
         OJournalInvite(data.invite_id);
@@ -396,7 +400,7 @@ bool ProcessExchangeRateMeasurement(
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height)};
+        const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height, block_time)};
         
         OJournalExchangeRate(measurement.measurement_id);
         OJournalInvite(data.invite_id);

@@ -1814,6 +1814,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         
         // Issue #5: the currency stability state is stored; read it back.
         LogPrintf("O Stabilization: %d stored currency states loaded\n", OConsensus::g_stabilization_mining.LoadFromDisk());
+        // What the node reports follows the chain it starts with (measurement_system.h, ReportTime).
+        if (const CBlockIndex* o_tip{WITH_LOCK(::cs_main, return chainman.ActiveTip())}) {
+            OMeasurement::SetChainTimeForReports(o_tip->GetBlockTime());
+        }
         LogPrintf("O Blockchain databases initialized successfully\n");
     } catch (const std::exception& e) {
         return InitError(strprintf(_("Error initializing O Blockchain databases: %s"), e.what()));

@@ -1437,4 +1437,22 @@ BOOST_AUTO_TEST_CASE(what_the_node_reports_follows_the_chain_not_only_its_clock)
     reported("once the clock has passed the last block");
 }
 
+// The time the reports are taken at: the later of the clock and the time of
+// the last block applied. It follows the chain back when a block is removed.
+BOOST_AUTO_TEST_CASE(the_time_of_the_reports_is_the_later_of_the_clock_and_the_last_block)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    BOOST_REQUIRE(Submit(NewBlock({}, t0)));
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+    BOOST_REQUIRE(Submit(NewBlock({}, t0 + HOUR))); // dated ahead of the clock
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0 + HOUR);
+    DisconnectTip();
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+    SetMockTime(t0 + 2 * HOUR); // the clock ahead of the last block
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0 + 2 * HOUR);
+    SetMockTime(t0 - HOUR); // and behind it
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

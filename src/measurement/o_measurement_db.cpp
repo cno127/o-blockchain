@@ -268,8 +268,8 @@ std::vector<WaterPriceMeasurement> CMeasurementDB::GetWaterPricesInRange(
 std::vector<WaterPriceMeasurement> CMeasurementDB::GetRecentWaterPrices(
     const std::string& currency, int days) const
 {
-    int64_t cutoff = GetTime() - (days * 86400);
-    int64_t now = GetTime();
+    const int64_t now{ReportTime()};
+    const int64_t cutoff{now - int64_t{days} * 86400};
     return GetWaterPricesInRange(currency, cutoff, now);
 }
 
@@ -362,8 +362,8 @@ std::vector<ExchangeRateMeasurement> CMeasurementDB::GetExchangeRatesInRange(
 std::vector<ExchangeRateMeasurement> CMeasurementDB::GetRecentExchangeRates(
     const std::string& from_currency, const std::string& to_currency, int days) const
 {
-    int64_t cutoff = GetTime() - (days * 86400);
-    int64_t now = GetTime();
+    const int64_t now{ReportTime()};
+    const int64_t cutoff{now - int64_t{days} * 86400};
     return GetExchangeRatesInRange(from_currency, to_currency, cutoff, now);
 }
 

@@ -43,11 +43,14 @@ void NoteOBlockRecords(const CBlock& block);
 
 /** The record kept for a water price carried by a transaction. The price keeps
  *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
-OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height);
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time);
+/*  The record is dated `block_time`, the time of the block that stores it,
+ *  the same on every node. The date the sender wrote stays in the message and
+ *  is not kept in the record: no window of time reads it. */
 
 /** The record kept for an exchange rate carried by a transaction. The rate is
  *  kept as a plain number (1.5), the scale of a water price average. */
-OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height);
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height, int64_t block_time);
 
 /**
  * Validate and process a user verification transaction
