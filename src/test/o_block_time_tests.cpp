@@ -1299,4 +1299,23 @@ BOOST_AUTO_TEST_CASE(an_exchange_rate_invitation_covers_its_own_pair_only)
     BOOST_CHECK_EQUAL(db.GetExchangeRatesInRange("OUSD", "USD", t0, t0 + 1800).size(), 1U);
 }
 
+// Blocks built, tested and added by the node: the table of users is read once
+// for all of them, as long as no block changes a user. (It was read for every
+// block, and several times: when the block is built, tested and added.)
+BOOST_AUTO_TEST_CASE(the_blocks_of_a_chain_read_the_users_once)
+{
+    const int64_t t0{TipTime() + 600};
+    const uint64_t start{OConsensus::g_brightid_db->UserTableScansForTesting()};
+    SetMockTime(t0);
+    const auto first{NewBlock({}, t0)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*first).size(), 2U);
+    BOOST_REQUIRE(Submit(first));
+    SetMockTime(t0 + 600);
+    const auto second{NewBlock({}, t0 + 600)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*second).size(), 2U);
+    BOOST_REQUIRE(Submit(second));
+    const uint64_t read{OConsensus::g_brightid_db->UserTableScansForTesting() - start};
+    BOOST_CHECK_MESSAGE(read <= 1, "the table of users was read " << read << " times for two blocks, not once");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

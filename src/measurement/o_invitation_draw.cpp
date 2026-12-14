@@ -34,14 +34,16 @@ std::vector<CPubKey> EligibleMeasurers(const OConsensus::CIdentityUserDB& db, co
 {
     std::vector<CPubKey> pool;
     if (o_currency.empty()) return pool;
-    for (const auto& [user_key, user] : db.GetAllUsers()) {
+    const auto rows{db.UserRows()};
+    for (const auto& row : *rows) {
+        const VerifiedUser& user{row.user};
         // The birth currency is kept with the country, as "COUNTRY:CURRENCY".
         const size_t colon{user.context_id.find(':')};
         if (colon == std::string::npos || user.context_id.compare(colon + 1, std::string::npos, o_currency) != 0) continue;
         if (!user.IsVerified() || !user.is_active) continue;
         // Judged at the time of the block, the same on every node.
         if (!OConsensus::VerificationRunsAt(user, block_time)) continue;
-        const auto linked{db.GetOAddress(user_key)};
+        const auto& linked{row.o_address};
         if (!linked) continue;
         const std::vector<unsigned char> bytes{ParseHex(*linked)};
         if (bytes.size() != CPubKey::COMPRESSED_SIZE && bytes.size() != CPubKey::SIZE) continue;
@@ -56,13 +58,15 @@ std::vector<CPubKey> EligibleMeasurers(const OConsensus::CIdentityUserDB& db, co
 std::map<std::string, std::vector<CPubKey>> EligibleMeasurersByCurrency(const OConsensus::CIdentityUserDB& db, int64_t block_time)
 {
     std::map<std::string, std::vector<CPubKey>> pools;
-    for (const auto& [user_key, user] : db.GetAllUsers()) {
+    const auto rows{db.UserRows()};
+    for (const auto& row : *rows) {
+        const VerifiedUser& user{row.user};
         // The same conditions as EligibleMeasurers, the currency read instead of compared.
         const size_t colon{user.context_id.find(':')};
         if (colon == std::string::npos || colon + 1 >= user.context_id.size()) continue;
         if (!user.IsVerified() || !user.is_active) continue;
         if (!OConsensus::VerificationRunsAt(user, block_time)) continue;
-        const auto linked{db.GetOAddress(user_key)};
+        const auto& linked{row.o_address};
         if (!linked) continue;
         const std::vector<unsigned char> bytes{ParseHex(*linked)};
         if (bytes.size() != CPubKey::COMPRESSED_SIZE && bytes.size() != CPubKey::SIZE) continue;

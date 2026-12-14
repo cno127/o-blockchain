@@ -41,6 +41,38 @@ CIdentityUserDB::~CIdentityUserDB() = default;
 
 // ===== User Operations =====
 
+bool CIdentityUserDB::Commit(CDBBatch& batch, bool touches_users)
+{
+    LOCK(m_db_mutex);
+    // Dropped before the write, whatever the write then does.
+    if (touches_users) {
+        m_user_rows.reset();
+        m_users_by_currency.reset();
+    }
+    return m_db->WriteBatch(batch, true);
+}
+
+std::shared_ptr<const std::vector<IdentityUserRow>> CIdentityUserDB::UserRows() const
+{
+    LOCK(m_db_mutex);
+    if (m_user_rows) return m_user_rows;
+    ++m_user_table_scans;
+    auto rows{std::make_shared<std::vector<IdentityUserRow>>()};
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(DB_BRIGHTID_USER); iterator->Valid(); iterator->Next()) {
+        std::pair<uint8_t, std::string> key;
+        if (!iterator->GetKey(key) || key.first != DB_BRIGHTID_USER) break;
+        IdentityUserRow row;
+        if (!iterator->GetValue(row.user)) continue;
+        row.user_key = key.second;
+        std::string o_address;
+        if (m_db->Read(std::make_pair(DB_BRIGHTID_TO_O, row.user_key), o_address)) row.o_address = std::move(o_address);
+        rows->push_back(std::move(row));
+    }
+    m_user_rows = std::move(rows);
+    return m_user_rows;
+}
+
 bool CIdentityUserDB::WriteUser(const std::string& provider_address, const VerifiedUser& user)
 {
     LOCK(m_db_mutex);
@@ -48,7 +80,7 @@ bool CIdentityUserDB::WriteUser(const std::string& provider_address, const Verif
     CDBBatch batch(*m_db);
     batch.Write(std::make_pair(DB_BRIGHTID_USER, provider_address), user);
     
-    bool success = m_db->WriteBatch(batch, true);
+    bool success = Commit(batch);
     
     if (success) {
         LogDebug(BCLog::NET, "O Identity DB: Wrote user %s (status=%d, trust=%.2f)\n",
@@ -101,7 +133,7 @@ bool CIdentityUserDB::EraseUser(const std::string& provider_address)
         batch.Erase(std::make_pair(DB_ANONYMOUS_REP, anon_id.value()));
     }
     
-    bool success = m_db->WriteBatch(batch, true);
+    bool success = Commit(batch);
     
     if (success) {
         LogDebug(BCLog::NET, "O Identity DB: Erased user %s\n", provider_address.substr(0, 16));
@@ -147,7 +179,7 @@ bool CIdentityUserDB::WriteBlockJournal(const uint256& block_hash, const std::ve
     LOCK(m_db_mutex);
     CDBBatch batch(*m_db);
     batch.Write(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash), journal);
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch, /*touches_users=*/false);
 }
 
 std::optional<std::vector<unsigned char>> CIdentityUserDB::ReadBlockJournal(const uint256& block_hash) const
@@ -169,7 +201,7 @@ bool CIdentityUserDB::EraseBlockJournal(const uint256& block_hash)
     LOCK(m_db_mutex);
     CDBBatch batch(*m_db);
     batch.Erase(std::make_pair(DB_O_BLOCK_JOURNAL, block_hash));
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch, /*touches_users=*/false);
 }
 
 bool CIdentityUserDB::WriteCurrencyStatus(const std::string& currency, const std::vector<unsigned char>& status)
@@ -177,7 +209,7 @@ bool CIdentityUserDB::WriteCurrencyStatus(const std::string& currency, const std
     LOCK(m_db_mutex);
     CDBBatch batch(*m_db);
     batch.Write(std::make_pair(DB_O_CURRENCY_STATUS, currency), status);
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch, /*touches_users=*/false);
 }
 
 std::optional<std::vector<unsigned char>> CIdentityUserDB::ReadCurrencyStatus(const std::string& currency) const
@@ -193,7 +225,7 @@ bool CIdentityUserDB::EraseCurrencyStatus(const std::string& currency)
     LOCK(m_db_mutex);
     CDBBatch batch(*m_db);
     batch.Erase(std::make_pair(DB_O_CURRENCY_STATUS, currency));
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch, /*touches_users=*/false);
 }
 
 std::vector<std::pair<std::string, std::vector<unsigned char>>> CIdentityUserDB::ListCurrencyStatus() const
@@ -226,7 +258,7 @@ bool CIdentityUserDB::LinkAddresses(const std::string& provider_address, const s
     batch.Write(std::make_pair(DB_BRIGHTID_TO_O, provider_address), o_address);
     batch.Write(std::make_pair(DB_O_TO_BRIGHTID, o_address), provider_address);
     
-    bool success = m_db->WriteBatch(batch, true);
+    bool success = Commit(batch);
     
     if (success) {
         LogDebug(BCLog::NET, "O BrightID DB: Linked %s <-> %s\n",
@@ -249,7 +281,7 @@ bool CIdentityUserDB::UnlinkAddresses(const std::string& provider_address)
     batch.Erase(std::make_pair(DB_BRIGHTID_TO_O, provider_address));
     batch.Erase(std::make_pair(DB_O_TO_BRIGHTID, o_addr.value()));
     
-    bool success = m_db->WriteBatch(batch, true);
+    bool success = Commit(batch);
     
     if (success) {
         LogDebug(BCLog::NET, "O BrightID DB: Unlinked %s <-> %s\n",
@@ -292,7 +324,7 @@ bool CIdentityUserDB::WriteAnonymousID(const std::string& provider_address, cons
     CDBBatch batch(*m_db);
     batch.Write(std::make_pair(DB_ANONYMOUS_ID, provider_address), anonymous_id);
     
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch);
 }
 
 std::optional<std::string> CIdentityUserDB::GetAnonymousID(const std::string& provider_address) const
@@ -317,7 +349,7 @@ bool CIdentityUserDB::WriteAnonymousReputation(const std::string& anonymous_id, 
     CDBBatch batch(*m_db);
     batch.Write(std::make_pair(DB_ANONYMOUS_REP, anonymous_id), reputation_int);
     
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch);
 }
 
 std::optional<double> CIdentityUserDB::GetAnonymousReputation(const std::string& anonymous_id) const
@@ -346,7 +378,7 @@ bool CIdentityUserDB::EraseAnonymousData(const std::string& provider_address)
     batch.Erase(std::make_pair(DB_ANONYMOUS_ID, provider_address));
     batch.Erase(std::make_pair(DB_ANONYMOUS_REP, anon_id.value()));
     
-    return m_db->WriteBatch(batch, true);
+    return Commit(batch);
 }
 
 // ===== Batch Operations =====
@@ -419,9 +451,22 @@ std::vector<VerifiedUser> CIdentityUserDB::GetUsersByStatus(BrightIDStatus statu
     return users_by_status;
 }
 
+uint64_t CIdentityUserDB::UserTableScansForTesting() const
+{
+    LOCK(m_db_mutex);
+    return m_user_table_scans;
+}
+
+uint64_t CIdentityUserDB::UserIndexBuildsForTesting() const
+{
+    LOCK(m_db_mutex);
+    return m_user_index_builds;
+}
+
 std::vector<std::pair<std::string, VerifiedUser>> CIdentityUserDB::GetAllUsers() const
 {
     LOCK(m_db_mutex);
+    ++m_user_table_scans;
     
     std::vector<std::pair<std::string, VerifiedUser>> all_users;
     std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
@@ -452,7 +497,7 @@ bool CIdentityUserDB::BatchWriteUsers(const std::vector<std::pair<std::string, V
         db_batch.Write(std::make_pair(DB_BRIGHTID_USER, brightid_addr), user);
     }
     
-    bool success = m_db->WriteBatch(db_batch, true);
+    bool success = Commit(db_batch);
     
     if (success) {
         LogPrintf("O BrightID DB: Batch wrote %d users\n", batch.size());
@@ -484,7 +529,7 @@ bool CIdentityUserDB::BatchEraseUsers(const std::vector<std::string>& provider_a
         }
     }
     
-    bool success = m_db->WriteBatch(batch, true);
+    bool success = Commit(batch);
     
     if (success) {
         LogPrintf("O BrightID DB: Batch erased %d users\n", provider_addresses.size());
@@ -591,49 +636,29 @@ std::vector<std::string> CIdentityUserDB::FindExpiringUsers(int64_t days_until_e
 std::vector<CPubKey> CIdentityUserDB::FindUsersByBirthCurrency(const std::string& birth_currency) const
 {
     LOCK(m_db_mutex);
-    
-    std::vector<CPubKey> matching_users;
-    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
-    
-    for (iterator->Seek(DB_BRIGHTID_USER); iterator->Valid(); iterator->Next()) {
-        std::pair<uint8_t, std::string> key;
-        if (!iterator->GetKey(key) || key.first != DB_BRIGHTID_USER) {
-            break;
-        }
-        
-        VerifiedUser user;
-        if (iterator->GetValue(user)) {
+    if (!m_users_by_currency) {
+        ++m_user_index_builds;
+        // Once per reading of the table: the verified, active users that have
+        // a valid key, by birth currency, in the order of the table. (The
+        // table was read whole for every currency asked.)
+        const auto rows{UserRows()};
+        auto by_currency{std::make_shared<std::map<std::string, std::vector<CPubKey>>>()};
+        for (const auto& row : *rows) {
             // Birth currency is stored in context_id as "COUNTRY:CURRENCY"
-            // Example: "USA:OUSD", "MEX:OMXN", "FRA:OEUR"
-            size_t colon_pos = user.context_id.find(':');
-            if (colon_pos != std::string::npos) {
-                std::string stored_currency = user.context_id.substr(colon_pos + 1);
-                
-                // Match birth currency and ensure user is verified and active
-                if (stored_currency == birth_currency && 
-                    user.IsVerified() && 
-                    user.is_active) {
-                    
-                    // Get user's O address (public key)
-                    auto o_address = GetOAddress(key.second);
-                    if (o_address.has_value()) {
-                        // Convert hex string to CPubKey
-                        std::vector<unsigned char> pubkey_bytes = ParseHex(o_address.value());
-                        if (pubkey_bytes.size() == 33 || pubkey_bytes.size() == 65) {
-                            CPubKey pubkey(pubkey_bytes.begin(), pubkey_bytes.end());
-                            if (pubkey.IsValid()) {
-                                matching_users.push_back(pubkey);
-                            }
-                        }
-                    }
-                }
-            }
+            const size_t colon_pos{row.user.context_id.find(':')};
+            if (colon_pos == std::string::npos) continue;
+            if (!row.user.IsVerified() || !row.user.is_active || !row.o_address) continue;
+            const std::vector<unsigned char> pubkey_bytes{ParseHex(*row.o_address)};
+            if (pubkey_bytes.size() != 33 && pubkey_bytes.size() != 65) continue;
+            const CPubKey pubkey(pubkey_bytes.begin(), pubkey_bytes.end());
+            if (!pubkey.IsValid()) continue;
+            (*by_currency)[row.user.context_id.substr(colon_pos + 1)].push_back(pubkey);
         }
+        m_users_by_currency = std::move(by_currency);
     }
-    
-    LogDebug(BCLog::NET, "O BrightID DB: Found %d users with birth currency %s\n", 
-             matching_users.size(), birth_currency.c_str());
-    return matching_users;
+    const auto found{m_users_by_currency->find(birth_currency)};
+    if (found == m_users_by_currency->end()) return {};
+    return found->second;
 }
 
 std::optional<std::string> CIdentityUserDB::GetBirthCurrencyByPubKey(const CPubKey& pubkey) const
