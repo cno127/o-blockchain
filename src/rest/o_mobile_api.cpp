@@ -615,7 +615,7 @@ bool rest_exchange_rate_measured(const std::any& context, HTTPRequest* req, cons
     }
     
     // Get measured rates
-    int64_t current_time = GetTime();
+    int64_t current_time = OMeasurement::ReportTime();
     int64_t start_time = current_time - (days * 24 * 3600);
     std::vector<OMeasurement::ExchangeRateMeasurement> measurements = 
         OMeasurement::g_measurement_system.GetExchangeRatesInRange(o_currency, fiat_currency, start_time, current_time);

@@ -33,13 +33,24 @@ namespace OConsensus {
  */
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex);
 
+/** Note in the open journal (consensus/o_block_undo.h) the value every record
+ *  named by the block's messages has now: the invitations of its reward
+ *  transaction, and for each O transaction the user, the measurement, the
+ *  invitation it answers, or the measurement it validates. Nothing is checked
+ *  and nothing is written: a message that ProcessOTransactions then refuses
+ *  leaves an entry that puts back what is already there. */
+void NoteOBlockRecords(const CBlock& block);
+
 /** The record kept for a water price carried by a transaction. The price keeps
  *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
-OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height);
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time);
+/*  The record is dated `block_time`, the time of the block that stores it,
+ *  the same on every node. The date the sender wrote stays in the message and
+ *  is not kept in the record: no window of time reads it. */
 
 /** The record kept for an exchange rate carried by a transaction. The rate is
  *  kept as a plain number (1.5), the scale of a water price average. */
-OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height);
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height, int64_t block_time);
 
 /**
  * Validate and process a user verification transaction
@@ -200,8 +211,8 @@ bool ProcessMeasurementInvite(
  *        answer from the block that carried the invitation, instead of 24 for an online one
  * @return true if the invitation covers this measurement, has not served and is answered in time
  *
- * An O currency and its fiat currency are one lane: an invitation for "USD"
- * covers "USD" and "OUSD".
+ * An exchange rate invitation for "USD" covers one pair, in one order: "OUSD"
+ * as `currency` and "USD" as `other_currency`.
  */
 bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
                                    OMeasurement::MeasurementType type, const std::string& currency,

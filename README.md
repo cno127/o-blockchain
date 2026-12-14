@@ -65,7 +65,7 @@ Each line is checked by a test that runs in CI, except the one that says
 otherwise.
 
 - **Build and tests**: Linux build with CMake; CI builds every pull request and
-  runs the unit tests and five O functional tests on a local test network
+  runs the unit tests and six O functional tests on a local test network
   (regtest). CI is green when no test fails outside a tracked list of known
   failures (49 of 169 unit-test programs today, about 30 of them for one cause:
   the mainnet genesis block is not mined). A new failure turns it red.
@@ -119,13 +119,15 @@ The first two keep the measurement loop from running; start there.
   decided (random draw from the eligible users, payment once validated, one
   "no" discards). Coded: every block carries the invitations it draws from
   the eligible users, on the miner's reward transaction, and a block that
-  carries others is refused; an invitation serves once and is answered within
-  24 hours online or 72 hours offline. Not coded: an invitation sent by an
-  ordinary transaction is still accepted, the numbers sent are fixed settings,
-  and no measurement is paid.
-- **A measurement is accepted without being checked**
-  ([#19](https://github.com/cno127/o-blockchain/issues/19)): no signature
-  check, stored as validated at once, a validator's yes or no is never read.
+  carries others is refused; nobody else invites (an invitation sent by an
+  ordinary transaction is not accepted, and no command builds one); an
+  invitation serves once and is answered within 24 hours online or 72 hours
+  offline. Not coded: the numbers sent are fixed settings, and no measurement
+  is paid.
+- **A measurement counts without being validated**
+  ([#19](https://github.com/cno127/o-blockchain/issues/19)): it is stored
+  as validated at once and a validator's yes or no is never read. Its
+  signature is checked: it must be the invited user's.
 - **The volume a mint is sized with is a placeholder**, the same for every
   currency: every amount on Layer 1 is still a single-currency amount, the
   multi-currency output type exists and is not used
@@ -144,7 +146,7 @@ Each one has code pointers and a concrete deliverable. Claim one by commenting.
 | Issue | Problem | State |
 |-------|---------|-------|
 | [#16](https://github.com/cno127/o-blockchain/issues/16) | Invitations and measurement rewards: rules decided, not coded (the mint's carriage is done) | consensus-critical, amounts wait on a decision |
-| [#19](https://github.com/cno127/o-blockchain/issues/19) | Measurements stored without a signature check, as validated; a validator's answer is not read | ready |
+| [#19](https://github.com/cno127/o-blockchain/issues/19) | Measurements stored as validated at once; a validator's answer is not read (the signature is checked) | waits on the validation rule |
 | [#6](https://github.com/cno127/o-blockchain/issues/6) | Floating point in the sizing of a mint | consensus-critical, waits on a decision |
 | [#5](https://github.com/cno127/o-blockchain/issues/5) | Monetary state: stored per block (done); its hash in the block (to do) | waits on #6 |
 | [#3](https://github.com/cno127/o-blockchain/issues/3) | A test with several nodes through a stabilization mint | ready |

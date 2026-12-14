@@ -398,11 +398,16 @@ BOOST_AUTO_TEST_CASE(a_block_whose_o_state_cannot_be_stored_is_not_connected_and
     const uint256 first_id{InviteIds(*block)[0]}, second_id{InviteIds(*block)[1]};
     const auto before{StateHashes()};
 
-    // Stores of a block: the empty journal when it opens, then one per record.
+    // The records are not noted ahead here, so the stores of a block are: the
+    // empty journal when it opens, then one per record. (Noted ahead, the
+    // journal is stored once before any record is written, and a failure
+    // there leaves nothing to put back.)
+    OConsensus::OJournalNoteAheadForTesting(false);
     OConsensus::OJournalFailStoreForTesting(3);
     bool connected{true};
     BOOST_REQUIRE_NO_THROW(connected = Submit(block));
     OConsensus::OJournalFailStoreForTesting(0);
+    OConsensus::OJournalNoteAheadForTesting(true);
     BOOST_CHECK(!connected);
     BOOST_CHECK_EQUAL(Height(), 101);
     {

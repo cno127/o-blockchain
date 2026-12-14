@@ -32,6 +32,7 @@
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/o_container.h>
+#include <primitives/o_sign.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -45,6 +46,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <functional>
+#include <map>
 
 #include <cmath>
 #include <memory>
@@ -63,6 +65,7 @@ struct OBlockTimeSetup : public RegTestingSetup {
     std::unique_ptr<OConsensus::CIdentityUserDB> m_previous_identity_db;
     std::unique_ptr<OMeasurement::CMeasurementDB> m_previous_measurement_db;
     CPubKey m_user;
+    std::map<CPubKey, CKey> m_keys; //!< the secret keys of the users AddUser made
     COutPoint m_spendable;   //!< coinbase output of block 1, an OP_TRUE script
     CAmount m_spendable_value{0};
 
@@ -99,7 +102,9 @@ struct OBlockTimeSetup : public RegTestingSetup {
     //! A verified user born in the United States whose verification runs until `expires`.
     CPubKey AddUser(const std::string& address, int64_t expires)
     {
-        const CPubKey key{GenerateRandomKey().GetPubKey()};
+        const CKey secret{GenerateRandomKey()};
+        const CPubKey key{secret.GetPubKey()};
+        m_keys[key] = secret;
         VerifiedUser user;
         user.brightid_address = address;
         user.context_id = "USA:OUSD";
@@ -144,9 +149,17 @@ struct OBlockTimeSetup : public RegTestingSetup {
         data.invite_id = invite_id;
         data.proof_type = "url";
         data.proof_data = "https://example.org/water-1l";
-        data.signature = {0x01};
+        Sign(data);
         BOOST_REQUIRE(data.IsValid());
         return data;
+    }
+
+    //! Sign a measurement with the key of the measurer it names (a user AddUser made). To be done
+    //! again after any change to the measurement.
+    template <typename Data>
+    void Sign(Data& data) const
+    {
+        BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(data.measurer.GetPubKey()), data.GetHash(), data.signature));
     }
 
     //! The invitation as block processing would have stored it earlier.
@@ -439,6 +452,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_covers_one_kind_and_one_currency)
     // A water price in another currency: refused, nothing stored.
     auto euro{Water(invite_id, m_user, expires - 50)};
     euro.currency_code = "EUR";
+    Sign(euro);
     BOOST_REQUIRE(euro.IsValid());
     BOOST_CHECK(!OConsensus::ProcessWaterPriceMeasurement(euro, CTransaction{Carry(euro.ToScript())}, 102, expires));
     BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(euro.GetHash()).has_value());
@@ -452,7 +466,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_covers_one_kind_and_one_currency)
     rate.timestamp = expires - 50;
     rate.invite_id = invite_id;
     rate.proof_data = "https://example.org/ousd-usd";
-    rate.signature = {0x01};
+    Sign(rate);
     BOOST_REQUIRE(rate.IsValid());
     const size_t rates_before{OMeasurement::g_measurement_db->GetExchangeRateCount()};
     BOOST_CHECK(!OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, expires));
@@ -474,6 +488,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_covers_one_kind_and_one_currency)
     for_rate.expires_at = expires;
     BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(for_rate.invite_id, for_rate));
     rate.invite_id = for_rate.invite_id;
+    Sign(rate);
     BOOST_CHECK(OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, expires));
     BOOST_CHECK_EQUAL(OMeasurement::g_measurement_db->GetExchangeRateCount(), rates_before + 1);
 }
@@ -512,12 +527,14 @@ BOOST_AUTO_TEST_CASE(a_bottle_that_is_not_a_liter_is_stored_per_liter)
     us_bottle.price = 1'690'000;
     us_bottle.container_quantity = 33'800;
     us_bottle.container_unit = static_cast<uint8_t>(OTransactions::ContainerUnit::US_FLUID_OUNCE);
+    Sign(us_bottle);
     BOOST_REQUIRE(us_bottle.IsValid());
     // 1.425 for 950 mL.
     auto metric_bottle{Water(uint256{22}, m_user, block_time - 40)};
     metric_bottle.price = 1'425'000;
     metric_bottle.container_quantity = 950'000;
     metric_bottle.container_unit = static_cast<uint8_t>(OTransactions::ContainerUnit::MILLILITER);
+    Sign(metric_bottle);
     BOOST_REQUIRE(metric_bottle.IsValid());
     // Half a liter: not the container measured.
     auto half_liter{Water(uint256{23}, m_user, block_time - 30)};
@@ -579,6 +596,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_serves_once)
     auto first{Water(invite_id, m_user, t0 + 100)};
     auto second{Water(invite_id, m_user, t0 + 101)};
     second.price = 1'600'000;
+    Sign(second);
     SetMockTime(t0 + 600);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(first.ToScript()), chain.Carry(second.ToScript())}, t0 + 600)));
     BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(first.GetHash()).has_value());
@@ -598,6 +616,7 @@ BOOST_AUTO_TEST_CASE(an_invitation_serves_once)
     // A later block: the invitation has served.
     auto third{Water(invite_id, m_user, t0 + 700)};
     third.price = 1'700'000;
+    Sign(third);
     const size_t water_prices{OMeasurement::g_measurement_db->GetWaterPriceCount()};
     SetMockTime(t0 + 1200);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(third.ToScript())}, t0 + 1200)));
@@ -612,9 +631,10 @@ BOOST_AUTO_TEST_CASE(an_online_answer_has_24_hours_and_an_offline_one_72)
 {
     SpendChain chain{m_spendable, m_spendable_value};
     const int64_t t0{TipTime() + 600};
-    const auto offline{[](OTransactions::CWaterPriceMeasurementData data) {
+    const auto offline{[&](OTransactions::CWaterPriceMeasurementData data) {
         data.proof_type = "gps_photo";
         data.proof_data = "48.8566,2.3522,9f86d081884c7d65";
+        Sign(data);
         BOOST_REQUIRE(data.IsValid());
         return data;
     }};
@@ -701,7 +721,7 @@ BOOST_AUTO_TEST_CASE(an_exchange_rate_is_an_online_answer_and_uses_its_invitatio
         data.timestamp = when;
         data.invite_id = invite_id;
         data.proof_data = "https://example.org/ousd-usd";
-        data.signature = {0x01};
+        Sign(data);
         BOOST_REQUIRE(data.IsValid());
         return data;
     }};
@@ -866,6 +886,574 @@ BOOST_AUTO_TEST_CASE(a_measurement_in_a_reward_transaction_is_not_counted)
     SetMockTime(t0 + 600);
     BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
     BOOST_CHECK(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// The signature of a measurement and of a validation is checked.
+//
+// Before: it was carried and never checked. Every invitation travels in the
+// open in its block, with the key of the invited user, so anybody could send
+// a measurement in the name of anybody who was invited (independent review of
+// 13 December 2026).
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(a_measurement_must_be_signed_by_the_invited_user)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    const CKey stranger{GenerateRandomKey()};
+    const auto rate_of{[&](int64_t when) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = "OUSD";
+        data.to_currency = "USD";
+        data.exchange_rate = 1'000'000;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = rate_invite;
+        data.proof_data = "https://example.org/ousd-usd";
+        Sign(data);
+        return data;
+    }};
+
+    // In the name of the invited user, signed by somebody else: a water price and an exchange rate.
+    auto forged{Water(water_invite, m_user, t0 + 100)};
+    forged.price = 9'000'000;
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(stranger, forged.GetHash(), forged.signature));
+    auto forged_rate{rate_of(t0 + 100)};
+    forged_rate.exchange_rate = 9'000'000;
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(stranger, forged_rate.GetHash(), forged_rate.signature));
+    // Signed by the invited user, then changed: the signature is the one of another price.
+    auto changed{Water(water_invite, m_user, t0 + 101)};
+    changed.price = 8'000'000;
+    // Not signed: one byte where the signature goes.
+    auto not_signed{Water(water_invite, m_user, t0 + 102)};
+    not_signed.signature = {0x01};
+    // An exchange rate signed by the invited user, then changed.
+    auto changed_rate{rate_of(t0 + 103)};
+    changed_rate.exchange_rate = 7'000'000;
+    BOOST_REQUIRE(changed_rate.IsValid());
+    for (const auto& data : {forged, changed, not_signed}) BOOST_REQUIRE(data.IsValid());
+
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(forged.ToScript()), chain.Carry(changed.ToScript()), chain.Carry(not_signed.ToScript()),
+                                   chain.Carry(forged_rate.ToScript()), chain.Carry(changed_rate.ToScript())}, t0 + 600)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(forged.GetHash()).has_value(), "a water price signed by somebody else than the invited user was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(changed.GetHash()).has_value(), "a water price changed after it was signed was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(not_signed.GetHash()).has_value(), "a water price that is not signed was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(forged_rate.GetHash()).has_value(), "an exchange rate signed by somebody else than the invited user was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(changed_rate.GetHash()).has_value(), "an exchange rate changed after it was signed was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(water_invite)->is_used, "the water price invitation was used by a measurement that is not the invited user's");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the exchange rate invitation was used by a measurement that is not the invited user's");
+
+    // The invited user's own measurements, with the same invitations: stored.
+    const auto water{Water(water_invite, m_user, t0 + 700)};
+    const auto rate{rate_of(t0 + 700)};
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, t0 + 1200)));
+    BOOST_CHECK(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_CHECK(db.ReadExchangeRate(rate.GetHash()).has_value());
+    BOOST_CHECK(db.ReadInvite(water_invite)->is_used);
+    BOOST_CHECK(db.ReadInvite(rate_invite)->is_used);
+}
+
+BOOST_AUTO_TEST_CASE(a_validation_must_be_signed_by_its_validator)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    BOOST_REQUIRE(!CoinbaseInvitations(*inviting).empty());
+    const uint256 water_invite{CoinbaseInvitations(*inviting)[0].invite_id};
+    BOOST_REQUIRE(Submit(inviting));
+    const auto water{Water(water_invite, m_user, t0 + 100)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash())->validators.empty());
+
+    const CPubKey validator{AddUser("provider:validator", /*expires=*/4000000000)};
+    OTransactions::CMeasurementValidationData validation;
+    validation.measurement_id = water.GetHash();
+    validation.measurement_type = OTransactions::OTxType::WATER_PRICE;
+    validation.validator = validator;
+    validation.validation_result = true;
+    validation.timestamp = t0 + 700;
+    validation.validation_notes = "source page checked";
+
+    // In the name of a verified user, signed by somebody else.
+    auto forged{validation};
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(GenerateRandomKey(), forged.GetHash(), forged.signature));
+    BOOST_REQUIRE(forged.IsValid());
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(forged.ToScript())}, t0 + 1200)));
+    BOOST_CHECK_MESSAGE(db.ReadWaterPrice(water.GetHash())->validators.empty(), "a validation signed by somebody else than its validator was counted");
+    // Signed by the validator, then turned from "no" to "yes".
+    auto turned{validation};
+    turned.validation_result = false;
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(validator), turned.GetHash(), turned.signature));
+    turned.validation_result = true;
+    SetMockTime(t0 + 1800);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(turned.ToScript())}, t0 + 1800)));
+    BOOST_CHECK_MESSAGE(db.ReadWaterPrice(water.GetHash())->validators.empty(), "a validation changed after it was signed was counted");
+
+    // The validator's own.
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(validator), validation.GetHash(), validation.signature));
+    SetMockTime(t0 + 2400);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(validation.ToScript())}, t0 + 2400)));
+    const auto validators{db.ReadWaterPrice(water.GetHash())->validators};
+    BOOST_REQUIRE_EQUAL(validators.size(), 1U);
+    BOOST_CHECK(validators[0] == validator);
+}
+
+// ---------------------------------------------------------------------------
+// In a block: an exchange rate above the ceiling and a measurement with an
+// oversized proof are not stored and do not use their invitation. Both were,
+// before (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_rate_above_the_ceiling_and_an_oversized_proof_are_not_stored)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    const int64_t ceiling{1'000'000'000'000'000}; // one billion fiat units for one O, in millionths
+    const auto rate_of{[&](int64_t when, int64_t value) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = "OUSD";
+        data.to_currency = "USD";
+        data.exchange_rate = value;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = rate_invite;
+        data.proof_data = "https://example.org/ousd-usd";
+        Sign(data);
+        return data;
+    }};
+    const auto offline{[&](int64_t when, size_t proof_bytes) {
+        auto data{Water(water_invite, m_user, when)};
+        data.proof_type = "gps_photo";
+        data.proof_data = "48.8566,2.3522," + std::string(proof_bytes - 15, 'a');
+        Sign(data);
+        return data;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+
+    // Signed by the invited user, with a valid invitation: only the rate and the size are wrong.
+    const auto too_high{rate_of(t0 + 100, ceiling + 1)};
+    const auto too_long{offline(t0 + 100, 100'000)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(too_high.ToScript()), chain.Carry(too_long.ToScript())}, t0 + 600)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(too_high.GetHash()).has_value(), "an exchange rate above one billion fiat units for one O was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadWaterPrice(too_long.GetHash()).has_value(), "a water price with a proof of 100,000 bytes was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the exchange rate invitation was used by a rate above the ceiling");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(water_invite)->is_used, "the water price invitation was used by a measurement with an oversized proof");
+
+    // At the limits: stored.
+    const auto at_ceiling{rate_of(t0 + 700, ceiling)};
+    const auto at_size{offline(t0 + 700, 500)};
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(at_ceiling.ToScript()), chain.Carry(at_size.ToScript())}, t0 + 1200)));
+    BOOST_CHECK(db.ReadExchangeRate(at_ceiling.GetHash()).has_value());
+    BOOST_CHECK(db.ReadWaterPrice(at_size.GetHash()).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// The journal of a block is stored once, before its records are written.
+//
+// Before: the whole journal was written again, and the disk made to confirm
+// it, before every record: 1,000 times for a block with 1,000 invitations
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(the_journal_of_a_block_is_stored_once)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    const auto before{StateHashes()};
+    const auto stores_of{[&](const std::shared_ptr<CBlock>& block) {
+        const int stores{OConsensus::OJournalStoresForTesting()};
+        BOOST_REQUIRE(Submit(block));
+        return OConsensus::OJournalStoresForTesting() - stores;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+
+    // A block with two invitations: the journal is stored when it opens (empty), and once with both.
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    int stores{stores_of(inviting)};
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two invitations was stored " << stores << " times, not 2");
+    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    const auto invited{StateHashes()};
+
+    // A block with a water price and an exchange rate: four records change (two measurements, two invitations).
+    const auto water{Water(water_invite, m_user, t0 + 100)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = t0 + 100;
+    rate.invite_id = rate_invite;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    SetMockTime(t0 + 600);
+    stores = stores_of(NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, t0 + 600));
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two measurements was stored " << stores << " times, not 2");
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadExchangeRate(rate.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadInvite(water_invite)->is_used);
+    const auto measured{StateHashes()};
+
+    // A block with a validation of each measurement, and with a water price nobody may send (not
+    // signed by the invited user): each validation changes one record, the other message changes nothing.
+    OTransactions::CMeasurementValidationData validation;
+    validation.measurement_id = water.GetHash();
+    validation.measurement_type = OTransactions::OTxType::WATER_PRICE;
+    validation.validator = m_user;
+    validation.validation_result = true;
+    validation.timestamp = t0 + 700;
+    validation.validation_notes = "source page checked";
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), validation.GetHash(), validation.signature));
+    auto rate_validation{validation};
+    rate_validation.measurement_id = rate.GetHash();
+    rate_validation.measurement_type = OTransactions::OTxType::EXCHANGE_RATE;
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), rate_validation.GetHash(), rate_validation.signature));
+    auto forged{Water(rate_invite, m_user, t0 + 700)};
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(GenerateRandomKey(), forged.GetHash(), forged.signature));
+    SetMockTime(t0 + 1200);
+    stores = stores_of(NewBlock({chain.Carry(validation.ToScript()), chain.Carry(rate_validation.ToScript()), chain.Carry(forged.ToScript())}, t0 + 1200));
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two validations was stored " << stores << " times, not 2");
+    BOOST_REQUIRE_EQUAL(db.ReadWaterPrice(water.GetHash())->validators.size(), 1U);
+    BOOST_REQUIRE_EQUAL(db.ReadExchangeRate(rate.GetHash())->validators.size(), 1U);
+    BOOST_REQUIRE(!db.ReadWaterPrice(forged.GetHash()).has_value());
+
+    // Each block removed puts back exactly what it changed, whatever the journal noted.
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == measured, "removing the block of the validation did not give back the state before it");
+    BOOST_CHECK(db.ReadWaterPrice(water.GetHash())->validators.empty());
+    BOOST_CHECK(db.ReadExchangeRate(rate.GetHash())->validators.empty());
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == invited, "removing the block of the measurements did not give back the state before it");
+    BOOST_CHECK(!db.ReadInvite(water_invite)->is_used);
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == before, "removing the block of the invitations did not give back the state before it");
+}
+
+// ---------------------------------------------------------------------------
+// A journal that is there and cannot be read is not taken as absent.
+//
+// Before: a journal that could not be read back (above 32 MiB the database
+// refuses to give it) counted as "this block has no journal": the block was
+// taken as never applied, and removing it answered "done" without putting
+// anything back. Opening a journal that could not be decoded emptied it, and
+// the next record written replaced it (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_journal_that_cannot_be_read_is_not_taken_as_absent)
+{
+    auto& identity{*OConsensus::g_brightid_db};
+
+    // Stored, and not a journal: it cannot be decoded.
+    const uint256 damaged{uint256{77}};
+    const std::vector<unsigned char> garbage{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    BOOST_REQUIRE(identity.WriteBlockJournal(damaged, garbage));
+    bool refused{false};
+    try {
+        OConsensus::OJournalBegin(damaged);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    OConsensus::OJournalEnd();
+    BOOST_CHECK_MESSAGE(refused, "a journal that cannot be decoded was opened as an empty one");
+    BOOST_CHECK(identity.ReadBlockJournal(damaged) == garbage); // left as it was
+    BOOST_CHECK(!OConsensus::UndoOBlockState(damaged));
+    BOOST_REQUIRE(identity.EraseBlockJournal(damaged));
+
+    // Stored, and too large for the database to give back.
+    const uint256 oversized{uint256{78}};
+    BOOST_REQUIRE(identity.WriteBlockJournal(oversized, std::vector<unsigned char>(size_t{0x02000000} + 1, 0x00)));
+    BOOST_REQUIRE(!identity.ReadBlockJournal(oversized).has_value());
+    BOOST_CHECK_MESSAGE(OConsensus::OBlockStateApplied(oversized), "a block whose journal cannot be read is taken as never applied");
+    BOOST_CHECK_MESSAGE(!OConsensus::UndoOBlockState(oversized), "removing a block whose journal cannot be read answered that all was put back");
+    BOOST_REQUIRE(identity.EraseBlockJournal(oversized));
+    BOOST_CHECK(!OConsensus::OBlockStateApplied(oversized));
+}
+
+// A block the node applies a second time (it is connected again after an
+// unclean stop) finds its journal and adds nothing to it: the values noted the
+// first time are the ones to put back.
+BOOST_AUTO_TEST_CASE(a_block_applied_a_second_time_adds_nothing_to_its_journal)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto block{NewBlock({}, t0)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*block).size(), 2U);
+    BOOST_REQUIRE(Submit(block));
+    const auto journal{OConsensus::g_brightid_db->ReadBlockJournal(block->GetHash())};
+    BOOST_REQUIRE(journal.has_value());
+    const int stores{OConsensus::OJournalStoresForTesting()};
+
+    OConsensus::OJournalBegin(block->GetHash());
+    OConsensus::OJournalNoteAhead();
+    OConsensus::NoteOBlockRecords(*block);
+    OConsensus::OJournalStoreNoted();
+    OConsensus::OJournalEnd();
+    BOOST_CHECK_MESSAGE(OConsensus::OJournalStoresForTesting() == stores, "the journal of a block applied a second time was stored again");
+    BOOST_CHECK_MESSAGE(OConsensus::g_brightid_db->ReadBlockJournal(block->GetHash()) == journal,
+                        "the journal of a block changed when the block was applied a second time");
+}
+
+// ---------------------------------------------------------------------------
+// An exchange rate invitation for a currency covers one pair: the O currency
+// into its fiat currency ("OUSD" into "USD"), in that order.
+//
+// Before: it was enough that either side of the pair was the currency of the
+// invitation or its O currency. An invitation for the dollar let its holder
+// send the euro's O currency into the dollar, or the pair the other way
+// round. Such a rate was stored and used the invitation, and no average ever
+// read it: the averages and the count of the day read "OUSD" into "USD" only
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(an_exchange_rate_invitation_covers_its_own_pair_only)
+{
+    const auto kind{OMeasurement::MeasurementType::EXCHANGE_RATE};
+
+    // The check itself, on a stored invitation for the dollar.
+    const int64_t expires{TipTime() + DAY};
+    OMeasurement::MeasurementInvite stored;
+    stored.invite_id = uint256{71};
+    stored.invited_user = m_user;
+    stored.type = kind;
+    stored.currency_code = "USD";
+    stored.created_at = expires - DAY;
+    stored.expires_at = expires;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(stored.invite_id, stored));
+    const auto covers{[&](const std::string& from, const std::string& to) {
+        return OConsensus::ValidateMeasurementInvitation(stored.invite_id, m_user, kind, from, to, /*block_time=*/expires);
+    }};
+    BOOST_CHECK(covers("OUSD", "USD"));
+    BOOST_CHECK_MESSAGE(!covers("USD", "OUSD"), "the pair the other way round is covered");
+    BOOST_CHECK_MESSAGE(!covers("OEUR", "USD"), "another O currency into the dollar is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", "EUR"), "the dollar's O currency into another currency is covered");
+    BOOST_CHECK_MESSAGE(!covers("USD", "USD"), "the dollar into itself is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", "OUSD"), "the O currency into itself is covered");
+    BOOST_CHECK_MESSAGE(!covers("OUSD", ""), "a pair without its second currency is covered");
+    BOOST_CHECK_MESSAGE(!covers("USD", "EUR"), "the dollar into another currency is covered");
+    BOOST_CHECK(!covers("OEUR", "EUR")); // was refused already
+    // A water price invitation is not changed: the currency measured.
+    StoreInvite(uint256{72}, m_user, expires);
+    BOOST_CHECK(OConsensus::ValidateMeasurementInvitation(uint256{72}, m_user, OMeasurement::MeasurementType::WATER_PRICE, "USD", "", expires));
+    BOOST_CHECK(!OConsensus::ValidateMeasurementInvitation(uint256{72}, m_user, OMeasurement::MeasurementType::WATER_PRICE, "EUR", "", expires));
+
+    // In a block, with the invitation the block drew: another pair is not stored and does not use it.
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const uint256 rate_invite{invitations[1].invite_id};
+    const auto rate_of{[&](const std::string& from, const std::string& to, int64_t when) {
+        OTransactions::CExchangeRateMeasurementData data;
+        data.from_currency = from;
+        data.to_currency = to;
+        data.exchange_rate = 1'000'000;
+        data.measurer = m_user;
+        data.timestamp = when;
+        data.invite_id = rate_invite;
+        data.proof_data = "https://example.org/rate";
+        Sign(data);
+        BOOST_REQUIRE(data.IsValid());
+        return data;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+    const auto euro_into_dollar{rate_of("OEUR", "USD", t0 + 100)};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(euro_into_dollar.ToScript())}, t0 + 600)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(euro_into_dollar.GetHash()).has_value(), "a rate of another pair was stored under an invitation for the dollar");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the invitation for the dollar was used by a rate of another pair");
+    const auto reversed{rate_of("USD", "OUSD", t0 + 700)};
+    SetMockTime(t0 + 1200);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(reversed.ToScript())}, t0 + 1200)));
+    BOOST_CHECK_MESSAGE(!db.ReadExchangeRate(reversed.GetHash()).has_value(), "a rate the other way round was stored");
+    BOOST_CHECK_MESSAGE(!db.ReadInvite(rate_invite)->is_used, "the invitation was used by a rate the other way round");
+
+    // Its own pair: stored, and it is the one the averages read.
+    const auto own{rate_of("OUSD", "USD", t0 + 1300)};
+    SetMockTime(t0 + 1800);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(own.ToScript())}, t0 + 1800)));
+    BOOST_CHECK(db.ReadExchangeRate(own.GetHash()).has_value());
+    BOOST_CHECK(db.ReadInvite(rate_invite)->is_used);
+    BOOST_CHECK_EQUAL(db.GetExchangeRatesInRange("OUSD", "USD", t0, t0 + 1800).size(), 1U);
+}
+
+// Blocks built, tested and added by the node: the table of users is read once
+// for all of them, as long as no block changes a user. (It was read for every
+// block, and several times: when the block is built, tested and added.)
+BOOST_AUTO_TEST_CASE(the_blocks_of_a_chain_read_the_users_once)
+{
+    const int64_t t0{TipTime() + 600};
+    const uint64_t start{OConsensus::g_brightid_db->UserTableScansForTesting()};
+    SetMockTime(t0);
+    const auto first{NewBlock({}, t0)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*first).size(), 2U);
+    BOOST_REQUIRE(Submit(first));
+    SetMockTime(t0 + 600);
+    const auto second{NewBlock({}, t0 + 600)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*second).size(), 2U);
+    BOOST_REQUIRE(Submit(second));
+    const uint64_t read{OConsensus::g_brightid_db->UserTableScansForTesting() - start};
+    BOOST_CHECK_MESSAGE(read <= 1, "the table of users was read " << read << " times for two blocks, not once");
+}
+
+// ---------------------------------------------------------------------------
+// A measurement is dated by the block that stores it.
+//
+// Before: the record kept the date its sender wrote, checked only to be above
+// zero. That date decides whether the measurement counts in the 24 hours that
+// size the invitations and in the 7 days of the stability check: a sender
+// could place a measurement inside or outside any of them (independent review
+// of 13 December 2026; decided the same day: the time of the block).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_measurement_is_dated_by_the_block_that_stores_it)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+    const auto before{StateHashes()};
+
+    // A water price its sender dates thirty days back, and an exchange rate dated thirty days ahead.
+    const int64_t stored_at{t0 + 600};
+    const auto water{Water(invitations[0].invite_id, m_user, stored_at - 30 * DAY)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = stored_at + 30 * DAY;
+    rate.invite_id = invitations[1].invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    SetMockTime(stored_at);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, stored_at)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    const auto water_record{db.ReadWaterPrice(water.GetHash())};
+    const auto rate_record{db.ReadExchangeRate(rate.GetHash())};
+    BOOST_REQUIRE(water_record.has_value());
+    BOOST_REQUIRE(rate_record.has_value());
+    BOOST_CHECK_MESSAGE(water_record->timestamp == stored_at, "the water price is dated " << water_record->timestamp - stored_at << " seconds from the time of its block");
+    BOOST_CHECK_MESSAGE(rate_record->timestamp == stored_at, "the exchange rate is dated " << rate_record->timestamp - stored_at << " seconds from the time of its block");
+
+    // Both count in the day that ends at their block, and in no other day.
+    BOOST_CHECK_MESSAGE(db.GetWaterPricesInRange("USD", stored_at - DAY, stored_at).size() == 1U, "the water price does not count in the day that ends at its block");
+    BOOST_CHECK_MESSAGE(db.GetExchangeRatesInRange("OUSD", "USD", stored_at - DAY, stored_at).size() == 1U, "the exchange rate does not count in the day that ends at its block");
+    BOOST_CHECK_MESSAGE(db.GetWaterPricesInRange("USD", stored_at - 31 * DAY, stored_at - 29 * DAY).empty(), "the water price counts in the days its sender chose");
+    BOOST_CHECK_MESSAGE(db.GetExchangeRatesInRange("OUSD", "USD", stored_at + 29 * DAY, stored_at + 31 * DAY).empty(), "the exchange rate counts in the days its sender chose");
+
+    // Removing the block removes both, whatever their date.
+    DisconnectTip();
+    BOOST_CHECK(StateHashes() == before);
+    BOOST_CHECK(db.GetWaterPricesInRange("USD", stored_at - 31 * DAY, stored_at + 31 * DAY).empty());
+    BOOST_CHECK(db.GetExchangeRatesInRange("OUSD", "USD", stored_at - 31 * DAY, stored_at + 31 * DAY).empty());
+}
+
+// ---------------------------------------------------------------------------
+// What the node reports follows the chain, not only its clock.
+//
+// A block may be dated ahead of a node's clock (up to two hours), and a
+// measurement is dated by its block. The commands that report averages and
+// recent measurements ended their window at the node's clock: a measurement
+// the node had stored was missing from what it reported until its clock
+// caught up (decided on 14 December 2026: the later of the clock and the time
+// of the last block applied).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(what_the_node_reports_follows_the_chain_not_only_its_clock)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0); // the clock of this node stays here
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(inviting));
+
+    // Two blocks dated one hour ahead of the clock, each with a water price; the first with an exchange rate too.
+    const int64_t first_at{t0 + HOUR}, second_at{t0 + HOUR + 600};
+    const auto water{Water(invitations[0].invite_id, m_user, first_at)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = first_at;
+    rate.invite_id = invitations[1].invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    const auto first{NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, first_at)};
+    const auto more_invitations{CoinbaseInvitations(*first)};
+    BOOST_REQUIRE_EQUAL(more_invitations.size(), 2U);
+    BOOST_REQUIRE(Submit(first));
+    auto dearer{Water(more_invitations[0].invite_id, m_user, second_at)};
+    dearer.price = 1'800'000;
+    Sign(dearer);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(dearer.ToScript())}, second_at)));
+    const auto& db{*OMeasurement::g_measurement_db};
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadWaterPrice(dearer.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadExchangeRate(rate.GetHash()).has_value());
+
+    const auto& system{OMeasurement::g_measurement_system};
+    const auto reported{[&](const std::string& when) {
+        const auto water_average{system.GetAverageWaterPriceWithConfidence("USD", 7)};
+        BOOST_CHECK_MESSAGE(water_average.has_value() && water_average->measurement_count == 2,
+                            "the average water price does not count the two stored water prices " << when);
+        const auto rate_average{system.GetAverageExchangeRateWithConfidence("OUSD", "USD", 7)};
+        BOOST_CHECK_MESSAGE(rate_average.has_value() && rate_average->measurement_count == 1,
+                            "the average exchange rate does not count the stored rate " << when);
+        BOOST_CHECK_MESSAGE(db.GetRecentWaterPrices("USD", 7).size() == 2U, "the recent water prices are not the two stored " << when);
+        BOOST_CHECK_MESSAGE(db.GetRecentExchangeRates("OUSD", "USD", 7).size() == 1U, "the recent exchange rates are not the one stored " << when);
+        // Two different prices: their spread is not zero.
+        BOOST_CHECK_MESSAGE(system.CalculateVolatility(OMeasurement::MeasurementType::WATER_PRICE, "USD", 7) > 0.0,
+                            "the spread of the water prices is given as zero " << when);
+    }};
+    reported("while the clock is behind the last block");
+    SetMockTime(second_at + HOUR);
+    reported("once the clock has passed the last block");
+}
+
+// The time the reports are taken at: the later of the clock and the time of
+// the last block applied. It follows the chain back when a block is removed.
+BOOST_AUTO_TEST_CASE(the_time_of_the_reports_is_the_later_of_the_clock_and_the_last_block)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    BOOST_REQUIRE(Submit(NewBlock({}, t0)));
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+    BOOST_REQUIRE(Submit(NewBlock({}, t0 + HOUR))); // dated ahead of the clock
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0 + HOUR);
+    DisconnectTip();
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+    SetMockTime(t0 + 2 * HOUR); // the clock ahead of the last block
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0 + 2 * HOUR);
+    SetMockTime(t0 - HOUR); // and behind it
+    BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
 }
 
 // The invitations already out are subtracted from what a block sends (decided

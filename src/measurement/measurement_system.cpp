@@ -10,12 +10,29 @@
 #include <util/time.h>
 
 #include <algorithm>
+#include <atomic>
+
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
 namespace OMeasurement {
 
 MeasurementSystem g_measurement_system;
+
+namespace {
+std::atomic<int64_t> g_chain_time_for_reports{0};
+} // namespace
+
+int64_t ReportTime()
+{
+    return std::max<int64_t>(GetTime(), g_chain_time_for_reports.load());
+}
+
+void SetChainTimeForReports(int64_t block_time)
+{
+    g_chain_time_for_reports.store(block_time);
+}
 
 // ===== Hash Functions =====
 

@@ -11,6 +11,7 @@
 #include <sync.h>
 #include <uint256.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -29,6 +30,13 @@ static constexpr uint8_t DB_BRIGHTID_VERSION = 'v';        // Database version
 static constexpr uint8_t DB_O_BLOCK_JOURNAL = 'z';         // Block hash -> journal of what the block wrote (issue #15)
 static constexpr uint8_t DB_O_CURRENCY_STATUS = 'c';       // Currency code -> stability state of the currency (issue #5)
 
+/** One user as the draws need it: the record, and the key linked to it (when there is one). */
+struct IdentityUserRow {
+    std::string user_key;
+    VerifiedUser user;
+    std::optional<std::string> o_address;
+};
+
 /** Identity User Database - Persistent storage for Proof of Personhood data
  *  Supports multiple identity providers: BrightID, KYC, WorldCoin, Idena, etc.
  *  Note: Legacy name "BrightID" kept in some internal fields for backward compatibility
@@ -37,6 +45,18 @@ class CIdentityUserDB {
 private:
     std::unique_ptr<CDBWrapper> m_db;
     mutable RecursiveMutex m_db_mutex;
+    //! How many times the whole table of users was read (see UserTableScansForTesting).
+    mutable uint64_t m_user_table_scans{0};
+    //! The table of users as last read, and its users by birth currency. Both
+    //! are dropped by every write that may change a user or a link (Commit).
+    mutable std::shared_ptr<const std::vector<IdentityUserRow>> m_user_rows;
+    mutable std::shared_ptr<const std::map<std::string, std::vector<CPubKey>>> m_users_by_currency;
+    //! How many times the users were sorted by birth currency (see UserIndexBuildsForTesting).
+    mutable uint64_t m_user_index_builds{0};
+
+    //! Every write of this database goes through here. Unless the caller says
+    //! the write touches no user and no link, what was read of the users is dropped.
+    bool Commit(CDBBatch& batch, bool touches_users = true);
     
 public:
     explicit CIdentityUserDB(size_t cache_size, bool memory_only = false, bool wipe_data = false);
@@ -62,6 +82,8 @@ public:
     bool WriteBlockJournal(const uint256& block_hash, const std::vector<unsigned char>& journal);
     std::optional<std::vector<unsigned char>> ReadBlockJournal(const uint256& block_hash) const;
     bool EraseBlockJournal(const uint256& block_hash);
+    //! Is a journal stored for this block, whether or not it can be read back?
+    bool HasBlockJournal(const uint256& block_hash) const;
 
     // ===== Currency stability state (issue #5) =====
 
@@ -147,6 +169,17 @@ public:
     
     /** Find users by birth currency (for stabilization rewards) */
     std::vector<CPubKey> FindUsersByBirthCurrency(const std::string& birth_currency) const;
+
+    /** Every user with its linked key, in the order of the table. Read once and
+     *  kept until a user or a link is written: the pools of the invitations and
+     *  the recipients of a mint are computed several times per block from the
+     *  same users. The answer stays valid, unchanged, after later writes. */
+    std::shared_ptr<const std::vector<IdentityUserRow>> UserRows() const;
+
+    /** Test equipment: how many times the whole table of users was read since this database was opened. */
+    uint64_t UserTableScansForTesting() const;
+    /** Test equipment: how many times the users were sorted by birth currency since this database was opened. */
+    uint64_t UserIndexBuildsForTesting() const;
     
     /** Get birth currency for a user by their public key (for measurement rewards) */
     std::optional<std::string> GetBirthCurrencyByPubKey(const CPubKey& pubkey) const;

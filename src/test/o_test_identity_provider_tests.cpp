@@ -15,6 +15,7 @@
 
 #include <consensus/brightid_integration.h>
 #include <consensus/identity_provider_registry.h>
+#include <consensus/o_block_undo.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_tx_validation.h>
 #include <consensus/params.h>
@@ -22,6 +23,7 @@
 #include <measurement/o_measurement_db.h>
 #include <primitives/o_key.h>
 #include <primitives/o_sign.h>
+#include <primitives/block.h>
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -245,6 +247,40 @@ BOOST_AUTO_TEST_CASE(the_user_becomes_a_verified_user)
     BOOST_CHECK(OConsensus::IsMeasurerVerified(user, O_TESTIDP_TIMESTAMP + 600));
     BOOST_CHECK(OConsensus::IsMeasurerVerified(user, O_TESTIDP_EXPIRATION));
     BOOST_CHECK(!OConsensus::IsMeasurerVerified(user, O_TESTIDP_EXPIRATION + 1)); // run out
+}
+
+// The user a verification names is noted in the journal of the block, and the
+// journal stored, before anything is written: writing the user then stores
+// nothing more. Removing the block removes the user.
+BOOST_AUTO_TEST_CASE(a_user_verification_is_noted_in_the_journal_before_anything_is_written)
+{
+    const auto data{Verification()};
+    const TestNetworkProviders started_with{{Option()}};
+    BOOST_REQUIRE(started_with.loaded);
+    const std::string user_key{std::string{O_TESTIDP_ID} + ":" + O_TESTIDP_USER_ID};
+    CMutableTransaction carrying;
+    carrying.vin.emplace_back();
+    carrying.vin[0].prevout.n = 0; // spends something: not a reward transaction
+    carrying.vout.emplace_back(0, data.ToScript());
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(carrying));
+    const uint256 block_hash{uint256{91}};
+
+    const int stores{OConsensus::OJournalStoresForTesting()};
+    OConsensus::OJournalBegin(block_hash);
+    OConsensus::OJournalNoteAhead();
+    OConsensus::NoteOBlockRecords(block);
+    OConsensus::OJournalStoreNoted();
+    // Stored empty when it opened, then once with the user.
+    BOOST_CHECK_MESSAGE(OConsensus::OJournalStoresForTesting() - stores == 2,
+                        "the journal was stored " << OConsensus::OJournalStoresForTesting() - stores << " times before the user was written, not 2");
+    BOOST_REQUIRE(OConsensus::ProcessUserVerification(data, *block.vtx[0], /*height=*/10, /*block_time=*/O_TESTIDP_TIMESTAMP + 600));
+    BOOST_CHECK_MESSAGE(OConsensus::OJournalStoresForTesting() - stores == 2, "the journal was stored again when the user was written");
+    OConsensus::OJournalEnd();
+
+    BOOST_REQUIRE(OConsensus::g_brightid_db->ReadUser(user_key).has_value());
+    BOOST_REQUIRE(OConsensus::UndoOBlockState(block_hash));
+    BOOST_CHECK(!OConsensus::g_brightid_db->ReadUser(user_key).has_value());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

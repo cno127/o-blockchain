@@ -21,6 +21,50 @@
 
 namespace OConsensus {
 
+void NoteOBlockRecords(const CBlock& block)
+{
+    // Must name the same records as the Process* functions below write. One
+    // that is missed is still noted right before it is written, at the cost
+    // of one more store of the journal.
+    for (const auto& tx : block.vtx) {
+        if (tx->IsCoinBase()) {
+            for (const CTxOut& output : tx->vout) {
+                OTransactions::CMeasurementInviteData invitation;
+                if (OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, invitation)) OJournalInvite(invitation.invite_id);
+            }
+            continue;
+        }
+        if (!OTransactions::IsOTransaction(*tx)) continue;
+        const auto tx_type{OTransactions::GetOTxType(*tx)};
+        if (!tx_type.has_value()) continue;
+        switch (*tx_type) {
+        case OTransactions::OTxType::USER_VERIFY:
+            if (const auto data{OTransactions::ExtractUserVerification(*tx)}) OJournalUser(data->identity_provider + ":" + data->user_id);
+            break;
+        case OTransactions::OTxType::WATER_PRICE:
+            if (const auto data{OTransactions::ExtractWaterPriceMeasurement(*tx)}) {
+                OJournalWaterPrice(data->GetHash());
+                OJournalInvite(data->invite_id);
+            }
+            break;
+        case OTransactions::OTxType::EXCHANGE_RATE:
+            if (const auto data{OTransactions::ExtractExchangeRateMeasurement(*tx)}) {
+                OJournalExchangeRate(data->GetHash());
+                OJournalInvite(data->invite_id);
+            }
+            break;
+        case OTransactions::OTxType::MEASUREMENT_VALIDATION:
+            if (const auto data{OTransactions::ExtractMeasurementValidation(*tx)}) {
+                if (data->measurement_type == OTransactions::OTxType::WATER_PRICE) OJournalWaterPrice(data->measurement_id);
+                if (data->measurement_type == OTransactions::OTxType::EXCHANGE_RATE) OJournalExchangeRate(data->measurement_id);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
     if (!pindex) {
         LogPrintf("O Validation: Invalid block index\n");
@@ -199,7 +243,7 @@ bool ProcessUserVerification(
     return true;
 }
 
-OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height)
+OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time)
 {
     OMeasurement::WaterPriceMeasurement measurement;
     measurement.measurement_id = data.GetHash();
@@ -214,7 +258,9 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     measurement.location = (data.proof_type == "gps_photo") ? data.proof_data : "";
     measurement.source_url = (data.proof_type == "url") ? data.proof_data : "";
     measurement.proof_image_hash = "";  // Could extract from GPS proof data
-    measurement.timestamp = data.timestamp;
+    // Dated by the block that stores it (decided 13 December 2026), not by
+    // what the sender wrote: every window of time reads this date.
+    measurement.timestamp = block_time;
     measurement.block_height = height;
     measurement.is_validated = true;  // Validated by blockchain consensus
     measurement.validators = {};  // No additional validators needed (blockchain validated)
@@ -227,7 +273,7 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     return measurement;
 }
 
-OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height)
+OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactions::CExchangeRateMeasurementData& data, int height, int64_t block_time)
 {
     OMeasurement::ExchangeRateMeasurement measurement;
     measurement.measurement_id = data.GetHash();
@@ -238,7 +284,9 @@ OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactio
     measurement.location = "";  // No location for exchange rates
     measurement.source_url = data.proof_data;  // URL proof
     measurement.proof_image_hash = "";
-    measurement.timestamp = data.timestamp;
+    // Dated by the block that stores it (decided 13 December 2026), not by
+    // what the sender wrote: every window of time reads this date.
+    measurement.timestamp = block_time;
     measurement.block_height = height;
     measurement.is_validated = true;  // Validated by blockchain consensus
     measurement.validators = {};  // No additional validators needed
@@ -283,11 +331,17 @@ bool ProcessWaterPriceMeasurement(
         return false;
     }
     
-    // TODO: Validate signature
+    // The measurement is signed by the invited user: the key it names, over
+    // every field of the message. (An invitation and the key of its user are
+    // public in the block that carries them.)
+    if (!data.measurer.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: water price not signed by the measurer it names\n");
+        return false;
+    }
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height)};
+        const OMeasurement::WaterPriceMeasurement measurement{WaterPriceRecordFromTx(data, height, block_time)};
         
         OJournalWaterPrice(measurement.measurement_id);
         OJournalInvite(data.invite_id);
@@ -337,11 +391,16 @@ bool ProcessExchangeRateMeasurement(
     }
     
     // TODO: Validate proof data
-    // TODO: Validate signature
+
+    // Signed by the invited user: the key the measurement names, over every field of the message.
+    if (!data.measurer.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: exchange rate not signed by the measurer it names\n");
+        return false;
+    }
     
     // Store in measurement database
     if (OMeasurement::g_measurement_db) {
-        const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height)};
+        const OMeasurement::ExchangeRateMeasurement measurement{ExchangeRateRecordFromTx(data, height, block_time)};
         
         OJournalExchangeRate(measurement.measurement_id);
         OJournalInvite(data.invite_id);
@@ -456,13 +515,17 @@ bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& meas
         return false;
     }
 
-    // ...and, when it names a currency, for that currency (either side of the
-    // pair for an exchange rate).
+    // ...and, when it names a currency, for that currency.
     if (!invite->currency_code.empty()) {
-        const std::string lane{CurrencyLane(invite->currency_code)};
-        const bool first{lane == CurrencyLane(currency)};
-        const bool second{!other_currency.empty() && lane == CurrencyLane(other_currency)};
-        if (!first && !second) {
+        const std::string fiat{CurrencyLane(invite->currency_code)};
+        if (type == OMeasurement::MeasurementType::EXCHANGE_RATE) {
+            // One pair, in one order: the O currency into its fiat currency
+            // ("OUSD" into "USD"). It is the pair the averages and the count
+            // of the day read; any other was stored and never read.
+            if (currency != "O" + fiat || other_currency != fiat) {
+                return false;
+            }
+        } else if (CurrencyLane(currency) != fiat) {
             return false;
         }
     }
@@ -566,11 +629,12 @@ bool ProcessMeasurementValidation(
         return false;
     }
     
-    // TODO: Validate signature
-    // if (!ValidateUserSignature(data)) {
-    //     LogPrintf("O Validation: Invalid validator signature\n");
-    //     return false;
-    // }
+    // Signed by the validator: the key the validation names, over every field
+    // of the message (the measurement, the yes or no, the date, the notes).
+    if (!data.validator.Verify(data.GetHash(), data.signature)) {
+        LogPrintf("O Validation: validation not signed by the validator it names\n");
+        return false;
+    }
     
     // Store validation in measurement database
     if (!OMeasurement::g_measurement_db) {

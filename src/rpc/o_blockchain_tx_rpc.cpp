@@ -644,95 +644,6 @@ static RPCHelpMan submitvalidationtx()
     };
 }
 
-static RPCHelpMan submitinvitetx()
-{
-    return RPCHelpMan{
-        "submitinvitetx",
-        "Create a MEASUREMENT_INVITE blockchain transaction.\n"
-        "NOT ACCEPTED BY THE CHAIN since December 2026: nobody invites, every block carries the\n"
-        "invitations it draws in its reward transaction (read them with 'getblock <hash> 2').\n"
-        "The transaction this command builds can be mined; the invitation in it is not stored.\n"
-        "Kept so that the refusal can be tested.\n",
-        {
-            {"invite_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Unique invitation ID"},
-            {"invited_user_pubkey", RPCArg::Type::STR, RPCArg::Optional::NO, "Public key of invited user"},
-            {"measurement_type", RPCArg::Type::STR, RPCArg::Optional::NO, "'water_price' or 'exchange_rate'"},
-            {"currency_code", RPCArg::Type::STR, RPCArg::Default{""}, "Optional: specific currency"},
-            {"expires_at", RPCArg::Type::STR, RPCArg::Optional::NO, "Expiration timestamp (numeric string or number)"},
-        },
-        RPCResult{
-            RPCResult::Type::OBJ, "", "",
-            {
-                {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
-                {RPCResult::Type::STR, "type", "Transaction type (MEASUREMENT_INVITE)"},
-                {RPCResult::Type::STR_HEX, "invite_id", "Invitation ID"},
-                {RPCResult::Type::STR, "invited_user", "Invited user pubkey"},
-            }
-        },
-        RPCExamples{
-            HelpExampleCli("submitinvitetx", "\"abc123...\" \"02def456...\" \"water_price\" \"USD\" 1730604800")
-            + HelpExampleRpc("submitinvitetx", "\"abc123...\", \"02def456...\", \"water_price\", \"USD\", 1730604800")
-        },
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-        {
-            // Get wallet
-            std::shared_ptr<CWallet> const pwallet = GetWalletForORequest(request);
-            if (!pwallet) throw JSONRPCError(RPC_WALLET_NOT_FOUND, "Wallet not found");
-            
-            // Parse parameters
-            CMeasurementInviteData data;
-            data.invite_id = ParseHashV(request.params[0], "invite_id");
-            
-            // Parse invited user pubkey
-            std::vector<unsigned char> pubkey_bytes = ParseHex(request.params[1].get_str());
-            data.invited_user = CPubKey(pubkey_bytes.begin(), pubkey_bytes.end());
-            
-            std::string type_str = request.params[2].get_str();
-            if (type_str == "water_price") {
-                data.measurement_type = 0x02;
-            } else if (type_str == "exchange_rate") {
-                data.measurement_type = 0x03;
-            } else {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "measurement_type must be 'water_price' or 'exchange_rate'");
-            }
-            
-            data.currency_code = request.params[3].isNull() ? "" : request.params[3].get_str();
-            // Handle expires_at as either number or string (bitcoin-cli sometimes passes as string)
-            if (request.params[4].isNum()) {
-                data.expires_at = request.params[4].getInt<int64_t>();
-            } else {
-                std::string expires_str = request.params[4].get_str();
-                data.expires_at = LocaleIndependentAtoi<int64_t>(expires_str);
-            }
-            data.created_at = GetTime();
-            data.block_height = 0; // Will be set when included in block
-            
-            // TODO: Sign with system/miner key
-            data.signature = {};
-            
-            // Validate data
-            if (!data.IsValid()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid invitation data");
-            }
-            
-            // Create OP_RETURN script
-            CScript opReturnScript = data.ToScript();
-            
-            // Create and broadcast transaction
-            UniValue result = CreateAndBroadcastOTransaction(opReturnScript, "MEASUREMENT_INVITE", pwallet.get());
-            
-            // Add extra info
-            result.pushKV("invite_id", data.invite_id.GetHex());
-            result.pushKV("invited_user", HexStr(data.invited_user.GetPubKey()));
-            result.pushKV("measurement_type", type_str);
-            result.pushKV("currency", data.currency_code);
-            
-            return result;
-        },
-    };
-}
-
 // ===== RPC Command Registration =====
 
 void RegisterOBlockchainTxRPCCommands(CRPCTable& t)
@@ -743,7 +654,6 @@ void RegisterOBlockchainTxRPCCommands(CRPCTable& t)
         {"blockchain", &submitwaterpricetx},
         {"blockchain", &submitexchangeratetx},
         {"blockchain", &submitvalidationtx},
-        {"blockchain", &submitinvitetx},
     };
     
     for (const auto& c : commands) {
