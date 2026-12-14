@@ -21,6 +21,50 @@
 
 namespace OConsensus {
 
+void NoteOBlockRecords(const CBlock& block)
+{
+    // Must name the same records as the Process* functions below write. One
+    // that is missed is still noted right before it is written, at the cost
+    // of one more store of the journal.
+    for (const auto& tx : block.vtx) {
+        if (tx->IsCoinBase()) {
+            for (const CTxOut& output : tx->vout) {
+                OTransactions::CMeasurementInviteData invitation;
+                if (OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, invitation)) OJournalInvite(invitation.invite_id);
+            }
+            continue;
+        }
+        if (!OTransactions::IsOTransaction(*tx)) continue;
+        const auto tx_type{OTransactions::GetOTxType(*tx)};
+        if (!tx_type.has_value()) continue;
+        switch (*tx_type) {
+        case OTransactions::OTxType::USER_VERIFY:
+            if (const auto data{OTransactions::ExtractUserVerification(*tx)}) OJournalUser(data->identity_provider + ":" + data->user_id);
+            break;
+        case OTransactions::OTxType::WATER_PRICE:
+            if (const auto data{OTransactions::ExtractWaterPriceMeasurement(*tx)}) {
+                OJournalWaterPrice(data->GetHash());
+                OJournalInvite(data->invite_id);
+            }
+            break;
+        case OTransactions::OTxType::EXCHANGE_RATE:
+            if (const auto data{OTransactions::ExtractExchangeRateMeasurement(*tx)}) {
+                OJournalExchangeRate(data->GetHash());
+                OJournalInvite(data->invite_id);
+            }
+            break;
+        case OTransactions::OTxType::MEASUREMENT_VALIDATION:
+            if (const auto data{OTransactions::ExtractMeasurementValidation(*tx)}) {
+                if (data->measurement_type == OTransactions::OTxType::WATER_PRICE) OJournalWaterPrice(data->measurement_id);
+                if (data->measurement_type == OTransactions::OTxType::EXCHANGE_RATE) OJournalExchangeRate(data->measurement_id);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+}
+
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
     if (!pindex) {
         LogPrintf("O Validation: Invalid block index\n");

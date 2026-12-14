@@ -33,6 +33,14 @@ namespace OConsensus {
  */
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex);
 
+/** Note in the open journal (consensus/o_block_undo.h) the value every record
+ *  named by the block's messages has now: the invitations of its reward
+ *  transaction, and for each O transaction the user, the measurement, the
+ *  invitation it answers, or the measurement it validates. Nothing is checked
+ *  and nothing is written: a message that ProcessOTransactions then refuses
+ *  leaves an entry that puts back what is already there. */
+void NoteOBlockRecords(const CBlock& block);
+
 /** The record kept for a water price carried by a transaction. The price keeps
  *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
 OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height);

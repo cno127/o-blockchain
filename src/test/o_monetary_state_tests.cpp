@@ -473,4 +473,39 @@ BOOST_AUTO_TEST_CASE(the_average_is_per_liter_whatever_the_container)
     SetMockTime(0);
 }
 
+// Two currencies get a status in the same block: the journal of the block is
+// stored once for both, not once per currency. (No user is verified here, so
+// the block carries no invitation: the journal is stored empty when it opens,
+// then once with the two statuses.)
+BOOST_AUTO_TEST_CASE(the_statuses_a_block_changes_are_noted_in_its_journal_together)
+{
+    AddMeasurements(1'500'000, 1.5, TipTime() - 10); // dollars
+    for (int i = 0; i < 5; ++i) {                    // euros
+        OMeasurement::WaterPriceMeasurement w;
+        w.measurement_id = uint256{m_next_id++};
+        w.currency_code = "EUR";
+        w.price = 1'200'000;
+        w.price_per_liter = 1'200'000;
+        w.timestamp = TipTime() - 10;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
+        OMeasurement::ExchangeRateMeasurement e;
+        e.measurement_id = uint256{m_next_id++};
+        e.from_currency = "OEUR";
+        e.to_currency = "EUR";
+        e.exchange_rate = 1.2;
+        e.timestamp = TipTime() - 10;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
+    }
+    BOOST_REQUIRE(!g_stabilization_mining.GetStabilityStatus("OUSD").has_value());
+    BOOST_REQUIRE(!g_stabilization_mining.GetStabilityStatus("OEUR").has_value());
+
+    const int stores{OConsensus::OJournalStoresForTesting()};
+    const auto block{NewBlock()};
+    BOOST_REQUIRE(Submit(block));
+    const int stored{OConsensus::OJournalStoresForTesting() - stores};
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD").has_value());
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OEUR").has_value());
+    BOOST_CHECK_MESSAGE(stored == 2, "the journal of a block that changes two statuses was stored " << stored << " times, not 2");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

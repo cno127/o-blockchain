@@ -62,6 +62,8 @@ public:
     bool WriteBlockJournal(const uint256& block_hash, const std::vector<unsigned char>& journal);
     std::optional<std::vector<unsigned char>> ReadBlockJournal(const uint256& block_hash) const;
     bool EraseBlockJournal(const uint256& block_hash);
+    //! Is a journal stored for this block, whether or not it can be read back?
+    bool HasBlockJournal(const uint256& block_hash) const;
 
     // ===== Currency stability state (issue #5) =====
 

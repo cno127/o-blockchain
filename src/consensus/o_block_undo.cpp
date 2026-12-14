@@ -18,6 +18,8 @@
 #include <sync.h>
 
 #include <cstring>
+#include <set>
+#include <tuple>
 #include <exception>
 #include <span>
 #include <stdexcept>
@@ -55,6 +57,7 @@ bool g_journal_open GUARDED_BY(g_journal_mutex){false};
 uint256 g_journal_block GUARDED_BY(g_journal_mutex);
 std::vector<OUndoEntry> g_journal_entries GUARDED_BY(g_journal_mutex);
 int g_fail_store_countdown GUARDED_BY(g_journal_mutex){0};
+int g_journal_stores GUARDED_BY(g_journal_mutex){0}; //!< see OJournalStoresForTesting
 
 //! See OJournalFailStoreForTesting.
 void MaybeFailStoreForTesting() EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
@@ -87,24 +90,45 @@ bool FromBytes(const std::vector<unsigned char>& bytes, T& obj)
     }
 }
 
+using JournalKey = std::tuple<uint8_t, std::string, uint256>;
+//! The records the open journal has an entry for.
+std::set<JournalKey> g_journal_known GUARDED_BY(g_journal_mutex);
+//! Between OJournalNoteAhead and OJournalStoreNoted: entries are added without storing the journal.
+bool g_journal_noting GUARDED_BY(g_journal_mutex){false};
+//! The journal in memory has entries the stored one has not.
+bool g_journal_unsaved GUARDED_BY(g_journal_mutex){false};
+//! See OJournalNoteAheadForTesting.
+bool g_note_ahead_enabled GUARDED_BY(g_journal_mutex){true};
+
 bool Known(uint8_t kind, const std::string& user_key, const uint256& id) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
 {
-    for (const auto& e : g_journal_entries) {
-        if (e.kind == kind && e.user_key == user_key && e.id == id) return true;
-    }
-    return false;
+    return g_journal_known.count(JournalKey{kind, user_key, id}) > 0;
 }
 
-//! Add the entry and store the journal, BEFORE the record itself is written.
-void Append(OUndoEntry&& entry) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
+//! Store the journal as it stands.
+void Store() EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
 {
-    g_journal_entries.push_back(std::move(entry));
     MaybeFailStoreForTesting();
-    // The record is written by the caller right after this: without its
-    // journal entry it could never be put back, so it must not be written.
+    ++g_journal_stores;
     if (!g_brightid_db->WriteBlockJournal(g_journal_block, ToBytes(g_journal_entries))) {
         throw std::runtime_error("failed to store the journal of block " + g_journal_block.GetHex());
     }
+    g_journal_unsaved = false;
+}
+
+//! Add the entry. Its record is written by the caller right after this, and
+//! without a stored entry it could never be put back: so the journal is
+//! stored here, BEFORE the record, unless the entries are being noted ahead
+//! of every write (then OJournalStoreNoted stores them, once).
+void Append(OUndoEntry&& entry) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
+{
+    g_journal_known.insert(JournalKey{entry.kind, entry.user_key, entry.id});
+    g_journal_entries.push_back(std::move(entry));
+    if (g_journal_noting) {
+        g_journal_unsaved = true;
+        return;
+    }
+    Store();
 }
 
 //! With apply = false nothing is written: the answer is whether the entry CAN be put back.
@@ -169,33 +193,72 @@ void OJournalBegin(const uint256& block_hash)
     g_journal_open = true;
     g_journal_block = block_hash;
     g_journal_entries.clear();
+    g_journal_known.clear();
+    g_journal_noting = false;
+    g_journal_unsaved = false;
     if (!g_brightid_db) return;
-    const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
-    if (stored.has_value() && !FromBytes(*stored, g_journal_entries)) g_journal_entries.clear();
-    if (!stored.has_value()) MaybeFailStoreForTesting();
-    // Every applied block has a journal, even an empty one: see OBlockStateApplied.
-    if (!stored.has_value() && !g_brightid_db->WriteBlockJournal(block_hash, ToBytes(g_journal_entries))) {
-        throw std::runtime_error("failed to store the journal of block " + block_hash.GetHex());
+    if (g_brightid_db->HasBlockJournal(block_hash)) {
+        // The block is connected a second time: the values noted the first time are kept.
+        const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
+        if (!stored.has_value() || !FromBytes(*stored, g_journal_entries)) {
+            // There, and it cannot be read. Going on would replace it with a
+            // new one and lose what the block changed the first time.
+            g_journal_entries.clear();
+            g_journal_open = false;
+            throw std::runtime_error("the journal of block " + block_hash.GetHex() + " is stored and cannot be read");
+        }
+        for (const auto& e : g_journal_entries) g_journal_known.insert(JournalKey{e.kind, e.user_key, e.id});
+        return;
     }
+    // Every applied block has a journal, even an empty one: see OBlockStateApplied.
+    Store();
 }
 
 bool OBlockStateApplied(const uint256& block_hash)
 {
     LOCK(g_journal_mutex);
-    return g_brightid_db && g_brightid_db->ReadBlockJournal(block_hash).has_value();
+    return g_brightid_db && g_brightid_db->HasBlockJournal(block_hash);
 }
 
 void OJournalEnd()
 {
     LOCK(g_journal_mutex);
     g_journal_open = false;
+    g_journal_noting = false;
+    g_journal_unsaved = false;
     g_journal_entries.clear();
+    g_journal_known.clear();
+}
+
+void OJournalNoteAhead()
+{
+    LOCK(g_journal_mutex);
+    if (g_journal_open && g_note_ahead_enabled) g_journal_noting = true;
+}
+
+void OJournalStoreNoted()
+{
+    LOCK(g_journal_mutex);
+    g_journal_noting = false;
+    if (g_journal_open && g_journal_unsaved && g_brightid_db) Store();
+}
+
+void OJournalNoteAheadForTesting(bool enabled)
+{
+    LOCK(g_journal_mutex);
+    g_note_ahead_enabled = enabled;
 }
 
 void OJournalFailStoreForTesting(int nth)
 {
     LOCK(g_journal_mutex);
     g_fail_store_countdown = nth;
+}
+
+int OJournalStoresForTesting()
+{
+    LOCK(g_journal_mutex);
+    return g_journal_stores;
 }
 
 void OJournalUser(const std::string& user_key)
@@ -282,6 +345,15 @@ bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
         // (before its own measurements change it) and dated with the block's time.
         g_stabilization_mining.RecordBlockStabilization(block_hash, block, pindex->nHeight, pindex->GetBlockTime());
         OJournalBegin(block_hash);
+        // Before anything is written: note the value every record named by
+        // the block's messages has now, and store the journal once. (It was
+        // written whole again, and the disk made to confirm it, before every
+        // record.) A message that ends up refused leaves an entry that puts
+        // back what is already there. A record that was not noted here is
+        // noted, and the journal stored, right before it is written.
+        OJournalNoteAhead();
+        NoteOBlockRecords(block);
+        OJournalStoreNoted();
         // A transaction the O rules do not accept is skipped: that is not a failure.
         ProcessOTransactions(block, pindex);
         // Issue #5: the stability state changes here and nowhere else. It is
@@ -310,6 +382,11 @@ bool UndoOBlockState(const uint256& block_hash)
     std::vector<OUndoEntry> entries;
     if (g_brightid_db) {
         const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
+        if (!stored.has_value() && g_brightid_db->HasBlockJournal(block_hash)) {
+            // There, and the database cannot give it back: that is not "no journal".
+            LogError("O Block Undo: the journal of block %s is stored and cannot be read; nothing was changed\n", block_hash.GetHex());
+            return false;
+        }
         if (stored.has_value()) {
             // First pass, nothing written: can every record be put back? An
             // undo that stops half way leaves a state that never existed.

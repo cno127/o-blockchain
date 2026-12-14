@@ -1068,4 +1068,150 @@ BOOST_AUTO_TEST_CASE(a_rate_above_the_ceiling_and_an_oversized_proof_are_not_sto
     BOOST_CHECK(db.ReadWaterPrice(at_size.GetHash()).has_value());
 }
 
+// ---------------------------------------------------------------------------
+// The journal of a block is stored once, before its records are written.
+//
+// Before: the whole journal was written again, and the disk made to confirm
+// it, before every record: 1,000 times for a block with 1,000 invitations
+// (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(the_journal_of_a_block_is_stored_once)
+{
+    SpendChain chain{m_spendable, m_spendable_value};
+    const int64_t t0{TipTime() + 600};
+    const auto before{StateHashes()};
+    const auto stores_of{[&](const std::shared_ptr<CBlock>& block) {
+        const int stores{OConsensus::OJournalStoresForTesting()};
+        BOOST_REQUIRE(Submit(block));
+        return OConsensus::OJournalStoresForTesting() - stores;
+    }};
+    const auto& db{*OMeasurement::g_measurement_db};
+
+    // A block with two invitations: the journal is stored when it opens (empty), and once with both.
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    int stores{stores_of(inviting)};
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two invitations was stored " << stores << " times, not 2");
+    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    const auto invited{StateHashes()};
+
+    // A block with a water price and an exchange rate: four records change (two measurements, two invitations).
+    const auto water{Water(water_invite, m_user, t0 + 100)};
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_user;
+    rate.timestamp = t0 + 100;
+    rate.invite_id = rate_invite;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    SetMockTime(t0 + 600);
+    stores = stores_of(NewBlock({chain.Carry(water.ToScript()), chain.Carry(rate.ToScript())}, t0 + 600));
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two measurements was stored " << stores << " times, not 2");
+    BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadExchangeRate(rate.GetHash()).has_value());
+    BOOST_REQUIRE(db.ReadInvite(water_invite)->is_used);
+    const auto measured{StateHashes()};
+
+    // A block with a validation of each measurement, and with a water price nobody may send (not
+    // signed by the invited user): each validation changes one record, the other message changes nothing.
+    OTransactions::CMeasurementValidationData validation;
+    validation.measurement_id = water.GetHash();
+    validation.measurement_type = OTransactions::OTxType::WATER_PRICE;
+    validation.validator = m_user;
+    validation.validation_result = true;
+    validation.timestamp = t0 + 700;
+    validation.validation_notes = "source page checked";
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), validation.GetHash(), validation.signature));
+    auto rate_validation{validation};
+    rate_validation.measurement_id = rate.GetHash();
+    rate_validation.measurement_type = OTransactions::OTxType::EXCHANGE_RATE;
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), rate_validation.GetHash(), rate_validation.signature));
+    auto forged{Water(rate_invite, m_user, t0 + 700)};
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(GenerateRandomKey(), forged.GetHash(), forged.signature));
+    SetMockTime(t0 + 1200);
+    stores = stores_of(NewBlock({chain.Carry(validation.ToScript()), chain.Carry(rate_validation.ToScript()), chain.Carry(forged.ToScript())}, t0 + 1200));
+    BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two validations was stored " << stores << " times, not 2");
+    BOOST_REQUIRE_EQUAL(db.ReadWaterPrice(water.GetHash())->validators.size(), 1U);
+    BOOST_REQUIRE_EQUAL(db.ReadExchangeRate(rate.GetHash())->validators.size(), 1U);
+    BOOST_REQUIRE(!db.ReadWaterPrice(forged.GetHash()).has_value());
+
+    // Each block removed puts back exactly what it changed, whatever the journal noted.
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == measured, "removing the block of the validation did not give back the state before it");
+    BOOST_CHECK(db.ReadWaterPrice(water.GetHash())->validators.empty());
+    BOOST_CHECK(db.ReadExchangeRate(rate.GetHash())->validators.empty());
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == invited, "removing the block of the measurements did not give back the state before it");
+    BOOST_CHECK(!db.ReadInvite(water_invite)->is_used);
+    DisconnectTip();
+    BOOST_CHECK_MESSAGE(StateHashes() == before, "removing the block of the invitations did not give back the state before it");
+}
+
+// ---------------------------------------------------------------------------
+// A journal that is there and cannot be read is not taken as absent.
+//
+// Before: a journal that could not be read back (above 32 MiB the database
+// refuses to give it) counted as "this block has no journal": the block was
+// taken as never applied, and removing it answered "done" without putting
+// anything back. Opening a journal that could not be decoded emptied it, and
+// the next record written replaced it (independent review of 13 December 2026).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_journal_that_cannot_be_read_is_not_taken_as_absent)
+{
+    auto& identity{*OConsensus::g_brightid_db};
+
+    // Stored, and not a journal: it cannot be decoded.
+    const uint256 damaged{uint256{77}};
+    const std::vector<unsigned char> garbage{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    BOOST_REQUIRE(identity.WriteBlockJournal(damaged, garbage));
+    bool refused{false};
+    try {
+        OConsensus::OJournalBegin(damaged);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    OConsensus::OJournalEnd();
+    BOOST_CHECK_MESSAGE(refused, "a journal that cannot be decoded was opened as an empty one");
+    BOOST_CHECK(identity.ReadBlockJournal(damaged) == garbage); // left as it was
+    BOOST_CHECK(!OConsensus::UndoOBlockState(damaged));
+    BOOST_REQUIRE(identity.EraseBlockJournal(damaged));
+
+    // Stored, and too large for the database to give back.
+    const uint256 oversized{uint256{78}};
+    BOOST_REQUIRE(identity.WriteBlockJournal(oversized, std::vector<unsigned char>(size_t{0x02000000} + 1, 0x00)));
+    BOOST_REQUIRE(!identity.ReadBlockJournal(oversized).has_value());
+    BOOST_CHECK_MESSAGE(OConsensus::OBlockStateApplied(oversized), "a block whose journal cannot be read is taken as never applied");
+    BOOST_CHECK_MESSAGE(!OConsensus::UndoOBlockState(oversized), "removing a block whose journal cannot be read answered that all was put back");
+    BOOST_REQUIRE(identity.EraseBlockJournal(oversized));
+    BOOST_CHECK(!OConsensus::OBlockStateApplied(oversized));
+}
+
+// A block the node applies a second time (it is connected again after an
+// unclean stop) finds its journal and adds nothing to it: the values noted the
+// first time are the ones to put back.
+BOOST_AUTO_TEST_CASE(a_block_applied_a_second_time_adds_nothing_to_its_journal)
+{
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto block{NewBlock({}, t0)};
+    BOOST_REQUIRE_EQUAL(CoinbaseInvitations(*block).size(), 2U);
+    BOOST_REQUIRE(Submit(block));
+    const auto journal{OConsensus::g_brightid_db->ReadBlockJournal(block->GetHash())};
+    BOOST_REQUIRE(journal.has_value());
+    const int stores{OConsensus::OJournalStoresForTesting()};
+
+    OConsensus::OJournalBegin(block->GetHash());
+    OConsensus::OJournalNoteAhead();
+    OConsensus::NoteOBlockRecords(*block);
+    OConsensus::OJournalStoreNoted();
+    OConsensus::OJournalEnd();
+    BOOST_CHECK_MESSAGE(OConsensus::OJournalStoresForTesting() == stores, "the journal of a block applied a second time was stored again");
+    BOOST_CHECK_MESSAGE(OConsensus::g_brightid_db->ReadBlockJournal(block->GetHash()) == journal,
+                        "the journal of a block changed when the block was applied a second time");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
