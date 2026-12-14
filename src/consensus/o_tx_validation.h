@@ -208,8 +208,8 @@ bool ProcessMeasurementInvite(
  *        answer from the block that carried the invitation, instead of 24 for an online one
  * @return true if the invitation covers this measurement, has not served and is answered in time
  *
- * An O currency and its fiat currency are one lane: an invitation for "USD"
- * covers "USD" and "OUSD".
+ * An exchange rate invitation for "USD" covers one pair, in one order: "OUSD"
+ * as `currency` and "USD" as `other_currency`.
  */
 bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& measurer,
                                    OMeasurement::MeasurementType type, const std::string& currency,
