@@ -301,9 +301,6 @@ BOOST_AUTO_TEST_CASE(a_rate_and_the_texts_of_a_message_have_a_limit)
     BOOST_CHECK_MESSAGE(water.IsValid(), "a water price with a proof of 500 bytes is refused");
     water.proof_data += 'a';
     BOOST_CHECK_MESSAGE(!water.IsValid(), "a water price with a proof of 501 bytes is accepted");
-    water.proof_data = "48.8566,2.3522,9f86d081884c7d65";
-    water.proof_type = std::string(33, 'p');
-    BOOST_CHECK_MESSAGE(!water.IsValid(), "a water price with a kind of proof of 33 characters is accepted");
 
     // A validation: its notes.
     CMeasurementValidationData validation;

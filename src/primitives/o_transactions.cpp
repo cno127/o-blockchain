@@ -135,6 +135,11 @@ bool CWaterPriceMeasurementData::IsValid() const {
         return false;
     }
 
+    // (The kind of proof is one of two known words, checked below.)
+    if (proof_data.size() > MAX_PROOF_BYTES) {
+        return false;
+    }
+
     // One container of about a liter, in a unit the node knows, and a price
     // per liter that can be worked out from the two.
     if (!IsContainerAccepted(container_quantity, container_unit) || !PricePerLiter().has_value()) {
@@ -239,6 +244,16 @@ bool CWaterPriceMeasurementData::FromScript(const CScript& script, CWaterPriceMe
 
 bool CExchangeRateMeasurementData::IsValid() const {
     if (from_currency.empty() || to_currency.empty()) {
+        return false;
+    }
+
+    for (const std::string* code : {&from_currency, &to_currency}) {
+        if (code->size() < MIN_CURRENCY_CODE_BYTES || code->size() > MAX_CURRENCY_CODE_BYTES) {
+            return false;
+        }
+    }
+
+    if (exchange_rate > MAX_RATE || proof_data.size() > MAX_PROOF_BYTES) {
         return false;
     }
     
@@ -443,6 +458,10 @@ bool CMeasurementValidationData::IsValid() const {
     }
     
     if (measurement_type != OTxType::WATER_PRICE && measurement_type != OTxType::EXCHANGE_RATE) {
+        return false;
+    }
+
+    if (validation_notes.size() > MAX_VALIDATION_NOTES_BYTES) {
         return false;
     }
     

@@ -522,6 +522,15 @@ BOOST_AUTO_TEST_CASE(a_stored_rate_is_read_back_as_it_was_written)
         if (ReadBack(m).volume != m.volume) ++volumes_changed;
     }
     BOOST_CHECK_MESSAGE(volumes_changed == 0, volumes_changed << " of 40,000 container sizes are not read back as written");
+
+    // The confidence of a record, written the same way: every millionth from 0 to 0.2.
+    size_t confidences_changed{0};
+    for (int64_t x{0}; x <= 200'000; ++x) {
+        WaterPriceMeasurement m;
+        m.confidence_score = static_cast<double>(x) / 1000000.0;
+        if (ReadBack(m).confidence_score != m.confidence_score) ++confidences_changed;
+    }
+    BOOST_CHECK_MESSAGE(confidences_changed == 0, confidences_changed << " of 200,001 confidence values are not read back as written");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
