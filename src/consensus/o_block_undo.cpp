@@ -55,6 +55,7 @@ bool g_journal_open GUARDED_BY(g_journal_mutex){false};
 uint256 g_journal_block GUARDED_BY(g_journal_mutex);
 std::vector<OUndoEntry> g_journal_entries GUARDED_BY(g_journal_mutex);
 int g_fail_store_countdown GUARDED_BY(g_journal_mutex){0};
+int g_journal_stores GUARDED_BY(g_journal_mutex){0}; //!< see OJournalStoresForTesting
 
 //! See OJournalFailStoreForTesting.
 void MaybeFailStoreForTesting() EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
@@ -100,6 +101,7 @@ void Append(OUndoEntry&& entry) EXCLUSIVE_LOCKS_REQUIRED(g_journal_mutex)
 {
     g_journal_entries.push_back(std::move(entry));
     MaybeFailStoreForTesting();
+    ++g_journal_stores;
     // The record is written by the caller right after this: without its
     // journal entry it could never be put back, so it must not be written.
     if (!g_brightid_db->WriteBlockJournal(g_journal_block, ToBytes(g_journal_entries))) {
@@ -173,6 +175,7 @@ void OJournalBegin(const uint256& block_hash)
     const auto stored{g_brightid_db->ReadBlockJournal(block_hash)};
     if (stored.has_value() && !FromBytes(*stored, g_journal_entries)) g_journal_entries.clear();
     if (!stored.has_value()) MaybeFailStoreForTesting();
+    if (!stored.has_value()) ++g_journal_stores;
     // Every applied block has a journal, even an empty one: see OBlockStateApplied.
     if (!stored.has_value() && !g_brightid_db->WriteBlockJournal(block_hash, ToBytes(g_journal_entries))) {
         throw std::runtime_error("failed to store the journal of block " + block_hash.GetHex());
@@ -196,6 +199,12 @@ void OJournalFailStoreForTesting(int nth)
 {
     LOCK(g_journal_mutex);
     g_fail_store_countdown = nth;
+}
+
+int OJournalStoresForTesting()
+{
+    LOCK(g_journal_mutex);
+    return g_journal_stores;
 }
 
 void OJournalUser(const std::string& user_key)
