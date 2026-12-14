@@ -511,13 +511,17 @@ bool ValidateMeasurementInvitation(const uint256& invite_id, const CPubKey& meas
         return false;
     }
 
-    // ...and, when it names a currency, for that currency (either side of the
-    // pair for an exchange rate).
+    // ...and, when it names a currency, for that currency.
     if (!invite->currency_code.empty()) {
-        const std::string lane{CurrencyLane(invite->currency_code)};
-        const bool first{lane == CurrencyLane(currency)};
-        const bool second{!other_currency.empty() && lane == CurrencyLane(other_currency)};
-        if (!first && !second) {
+        const std::string fiat{CurrencyLane(invite->currency_code)};
+        if (type == OMeasurement::MeasurementType::EXCHANGE_RATE) {
+            // One pair, in one order: the O currency into its fiat currency
+            // ("OUSD" into "USD"). It is the pair the averages and the count
+            // of the day read; any other was stored and never read.
+            if (currency != "O" + fiat || other_currency != fiat) {
+                return false;
+            }
+        } else if (CurrencyLane(currency) != fiat) {
             return false;
         }
     }
