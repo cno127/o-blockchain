@@ -362,6 +362,8 @@ bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
         // the same node replaying the block later, computes it from the same data.
         OMeasurement::g_measurement_system.RecalculateCurrencyStabilityAt(pindex->nHeight, pindex->GetBlockTime());
         OJournalEnd();
+        // What the node reports follows the chain (measurement_system.h, ReportTime).
+        OMeasurement::SetChainTimeForReports(pindex->GetBlockTime());
         return true;
     } catch (const std::exception& e) {
         // A database that cannot write throws. Whatever this block already

@@ -124,7 +124,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             w.invite_id = uint256{m_next_id++};
             w.proof_type = "url";
             w.proof_data = "https://example.org/water-1l";
-            const auto water{OConsensus::WaterPriceRecordFromTx(w, /*height=*/1)};
+            const auto water{OConsensus::WaterPriceRecordFromTx(w, /*height=*/1, /*block_time=*/w.timestamp)};
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(water.measurement_id, water));
             OTransactions::CExchangeRateMeasurementData e;
             e.from_currency = "OUSD";
@@ -133,7 +133,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             e.timestamp = when - i;
             e.invite_id = uint256{m_next_id++};
             e.proof_data = "https://example.org/ousd-usd";
-            const auto rate{OConsensus::ExchangeRateRecordFromTx(e, /*height=*/1)};
+            const auto rate{OConsensus::ExchangeRateRecordFromTx(e, /*height=*/1, /*block_time=*/e.timestamp)};
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.measurement_id, rate));
         }
     }
@@ -354,8 +354,8 @@ BOOST_AUTO_TEST_CASE(one_scale_for_every_way_in_and_every_average)
     OTransactions::CWaterPriceMeasurementData carried;
     carried.currency_code = "USD";
     carried.price = 1'500'000;
-    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1).price, WaterPriceFromFiat(1.50));
-    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1).price_per_liter, WaterPriceFromFiat(1.50));
+    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1, carried.timestamp).price, WaterPriceFromFiat(1.50));
+    BOOST_CHECK_EQUAL(OConsensus::WaterPriceRecordFromTx(carried, 1, carried.timestamp).price_per_liter, WaterPriceFromFiat(1.50));
     // Rounded, not cut (1.15 * 100 was stored as 114).
     BOOST_CHECK_EQUAL(WaterPriceFromFiat(1.15), 1'150'000);
     BOOST_CHECK_EQUAL(WaterPriceFromFiat(0.29), 290'000);
@@ -364,7 +364,7 @@ BOOST_AUTO_TEST_CASE(one_scale_for_every_way_in_and_every_average)
     // A rate carried as 1,200,000 is kept as 1.2.
     OTransactions::CExchangeRateMeasurementData rate;
     rate.exchange_rate = 1'200'000;
-    BOOST_CHECK(std::abs(OConsensus::ExchangeRateRecordFromTx(rate, 1).exchange_rate - 1.2) < 1e-12);
+    BOOST_CHECK(std::abs(OConsensus::ExchangeRateRecordFromTx(rate, 1, rate.timestamp).exchange_rate - 1.2) < 1e-12);
 
     const int64_t now{TipTime()};
     SetMockTime(now);
@@ -389,7 +389,7 @@ BOOST_AUTO_TEST_CASE(one_scale_for_every_way_in_and_every_average)
     next.proof_type = "url";
     next.proof_data = "https://example.org/water-1l";
     next.timestamp = now;
-    const auto checked{g_measurement_system.PerformAutomatedValidation(OConsensus::WaterPriceRecordFromTx(next, 1))};
+    const auto checked{g_measurement_system.PerformAutomatedValidation(OConsensus::WaterPriceRecordFromTx(next, 1, next.timestamp))};
     BOOST_CHECK(checked.result != AutomatedValidationResult::FAILED_GAUSSIAN);
     SetMockTime(0);
 }

@@ -283,7 +283,7 @@ void MeasurementSystem::UpdateURLReliability(const uint256& url_id, bool success
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWithConfidence(
     const std::string& currency, int days) const
 {
-    return GetAverageWaterPriceWithConfidenceAt(currency, days, GetTime());
+    return GetAverageWaterPriceWithConfidenceAt(currency, days, ReportTime());
 }
 
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWithConfidenceAt(
@@ -318,7 +318,7 @@ std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWith
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageExchangeRateWithConfidence(
     const std::string& from_currency, const std::string& to_currency, int days) const
 {
-    return GetAverageExchangeRateWithConfidenceAt(from_currency, to_currency, days, GetTime());
+    return GetAverageExchangeRateWithConfidenceAt(from_currency, to_currency, days, ReportTime());
 }
 
 std::optional<AverageWithConfidence> MeasurementSystem::GetAverageExchangeRateWithConfidenceAt(
@@ -428,7 +428,7 @@ double MeasurementSystem::CalculateStandardDeviation(const std::vector<double>& 
 
 double MeasurementSystem::CalculateVolatility(MeasurementType type, const std::string& currency, int days) const
 {
-    int64_t current_time = GetTime();
+    int64_t current_time = ReportTime();
     int64_t start_time = current_time - (days * 24 * 3600);
     
     std::vector<double> values;
@@ -469,7 +469,7 @@ double MeasurementSystem::CalculateVolatility(MeasurementType type, const std::s
 
 bool MeasurementSystem::IsEarlyStage(MeasurementType type, const std::string& currency) const
 {
-    int64_t current_time = GetTime();
+    int64_t current_time = ReportTime();
     int64_t early_stage_cutoff = current_time - (Config::EARLY_STAGE_DAYS * 24 * 3600);
     
     int total_measurements = 0;

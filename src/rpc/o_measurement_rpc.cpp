@@ -57,7 +57,7 @@ static RPCHelpMan getaveragewaterprice()
             }
             
             // Get measurement count
-            int64_t current_time = GetTime();
+            int64_t current_time = OMeasurement::ReportTime();
             int64_t start_time = current_time - (days * 24 * 3600);
             auto measurements = g_measurement_system.GetWaterPricesInRange(
                 currency, start_time, current_time);
@@ -868,7 +868,7 @@ static RPCHelpMan getmeasurementvolatility()
             }
             
             // Get measurement count for context
-            int64_t current_time = GetTime();
+            int64_t current_time = OMeasurement::ReportTime();
             int64_t start_time = current_time - (days * 24 * 3600);
             int measurement_count = 0;
             

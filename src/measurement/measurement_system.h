@@ -761,6 +761,16 @@ private:
 /** Global measurement system instance */
 extern MeasurementSystem g_measurement_system;
 
+/** The time at which what the node REPORTS is taken (averages, recent
+ *  measurements, in commands and in the REST API): the later of the node's
+ *  clock and the time of the last block the node applied. A measurement is
+ *  dated by its block, and a block may be dated ahead of a node's clock: with
+ *  the clock alone, a node would leave out of its reports measurements it has
+ *  stored. NOT for anything nodes must agree on: those take the time of a block. */
+int64_t ReportTime();
+/** The time of the block at the tip of the chain this node has applied (0: none). */
+void SetChainTimeForReports(int64_t block_time);
+
 } // namespace OMeasurement
 
 #endif // BITCOIN_MEASUREMENT_MEASUREMENT_SYSTEM_H

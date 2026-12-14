@@ -20,6 +20,7 @@
 #include <consensus/validation.h>
 #include <consensus/o_block_undo.h>
 #include <measurement/o_block_invitations.h>
+#include <measurement/measurement_system.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/stabilization_coins.h>
 #include <consensus/stabilization_consensus.h>
@@ -3141,6 +3142,8 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
             LogError("DisconnectTip(): O state of block %s cannot be undone\n", pindexDelete->GetBlockHash().ToString());
             return FatalError(m_chainman.GetNotifications(), state, _("Failed to undo the O state of a block. See debug.log."));
         }
+        // What the node reports follows the chain: the tip is the block before again.
+        OMeasurement::SetChainTimeForReports(pindexDelete->pprev ? pindexDelete->pprev->GetBlockTime() : 0);
         bool flushed = view.Flush();
         assert(flushed);
     }
