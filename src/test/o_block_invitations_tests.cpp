@@ -97,6 +97,23 @@ void AddRate(CMeasurementDB& db, int n, int64_t when)
     BOOST_REQUIRE(db.WriteExchangeRate(m.measurement_id, m));
 }
 
+//! An invitation as a block stored it, dated `when`.
+//! Not open unless asked: it has served, so that a case about the share measured is not also one about
+//! the invitations still out.
+void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = MeasurementType::WATER_PRICE, const std::string& currency = "USD",
+               bool open = false)
+{
+    MeasurementInvite invite;
+    invite.invite_id = Id("invite" + currency + std::to_string(static_cast<int>(type)), n);
+    invite.invited_user = Key(1);
+    invite.type = type;
+    invite.currency_code = currency;
+    invite.created_at = when;
+    invite.expires_at = when + 72 * HOUR;
+    invite.is_used = !open;
+    BOOST_REQUIRE(db.WriteInvite(invite.invite_id, invite));
+}
+
 int Count(const std::vector<CMeasurementInviteData>& invitations, uint8_t kind, const std::string& currency)
 {
     return static_cast<int>(std::count_if(invitations.begin(), invitations.end(), [&](const CMeasurementInviteData& i) {
@@ -138,18 +155,49 @@ struct Databases : BasicTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(o_block_invitations_tests, Databases)
 
-// The number a draw asks for: what is missing of 200 a day, at one answer for
-// two invitations. (Expected values: ceil((200 - n) * 100 / 50), worked out
-// apart from the code.)
+// The number a draw asks for: what is missing of 200 a day, divided by the
+// share of invitations answered. (Expected values worked out apart from the
+// code, in exact fractions: ceil((200 - m) / share); share = 1/2 under 20
+// invitations whose time to answer is over, else served / made kept between
+// 1/10 and 1.)
 BOOST_AUTO_TEST_CASE(how_many_a_draw_wants)
 {
-    BOOST_CHECK_EQUAL(InvitationsWanted(0), 400);
-    BOOST_CHECK_EQUAL(InvitationsWanted(1), 398);
-    BOOST_CHECK_EQUAL(InvitationsWanted(100), 200);
-    BOOST_CHECK_EQUAL(InvitationsWanted(199), 2);
-    BOOST_CHECK_EQUAL(InvitationsWanted(200), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(5000), 0);
-    BOOST_CHECK_EQUAL(InvitationsWanted(-3), 400);
+    // Too few invitations whose time is over: one answer for two.
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 0, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 0, 0), 398);
+    BOOST_CHECK_EQUAL(InvitationsWanted(100, 0, 0), 200);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 0, 0), 2);
+    BOOST_CHECK_EQUAL(InvitationsWanted(-3, 0, 0), 400);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19, 0), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 19, 19), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(1, 3, 3), 398);
+    // The number of the day is reached: nothing.
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 0, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(5000, 0, 0), 0);
+    BOOST_CHECK_EQUAL(InvitationsWanted(200, 1'000'000, 0), 0);
+    // Measured, from 20 invitations whose time is over.
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 20, 10), 20);    // one for two
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 40, 10), 40);    // one for four
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 25), 40);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 75), 14);   // three for four: 10 * 4 / 3, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(150, 200, 150), 67);
+    BOOST_CHECK_EQUAL(InvitationsWanted(199, 300, 199), 2);   // 300 / 199, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 1000, 333), 31); // 10 * 1000 / 333, rounded up
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 11), 1819);   // 200 * 100 / 11, rounded up
+    // Never above one answer per invitation.
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 100), 10);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, 150), 10);
+    // Never below one answer for ten.
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 10), 2000);   // one for ten exactly
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 100, 9), 2000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(196, 100, 2), 40);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 0), 30);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 1), 30);
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 2), 30);     // one for ten exactly
+    BOOST_CHECK_EQUAL(InvitationsWanted(197, 20, 3), 20);
+    BOOST_CHECK_EQUAL(InvitationsWanted(190, 100, -5), 100);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 500, 0), 2000);
+    BOOST_CHECK_EQUAL(InvitationsWanted(0, 2'000'000'000, 0), 2000);
 }
 
 BOOST_AUTO_TEST_CASE(one_user_is_invited_once_for_each_kind)
@@ -504,6 +552,147 @@ BOOST_AUTO_TEST_CASE(the_users_of_a_mint_are_sorted_by_currency_once)
     BOOST_CHECK_EQUAL(identity.FindUsersByBirthCurrency("OMXN").size(), 10U);
     sorted = identity.UserIndexBuildsForTesting() - start;
     BOOST_CHECK_MESSAGE(sorted == 2, "the users were sorted by currency " << sorted << " times in all after one user was added, not twice");
+}
+
+// The invitations already out and still answerable are subtracted from what a
+// draw asks for (decided 13 December 2026). Open: it has not served, and it
+// was made in the last 72 hours, the longest time to answer.
+//
+// Before: while measurements were missing, each block asked again for the whole gap.
+BOOST_AUTO_TEST_CASE(the_invitations_still_open_are_subtracted)
+{
+    const auto water{MeasurementType::WATER_PRICE};
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    // 190 water prices in the day, 10 missing: 20 invitations at one answer for two.
+    for (int n = 1; n <= 190; ++n) AddWater(measurements, n, NOW - HOUR);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 20);
+    // 15 are out, made 30 hours ago (older than the day over which the share is measured): 5 to send.
+    for (int n = 1; n <= 15; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    const int sent{Count(Invitations(), 0x02, "USD")};
+    BOOST_CHECK_MESSAGE(sent == 5, "20 invitations wanted and 15 still open: " << sent << " sent, not 5");
+
+    // Not subtracted: the ones that have served, those of the other kind, those of another currency.
+    for (int n = 100; n < 130; ++n) AddInvite(measurements, n, NOW - 30 * HOUR);
+    for (int n = 1; n <= 10; ++n) {
+        AddInvite(measurements, n, NOW - 30 * HOUR, MeasurementType::EXCHANGE_RATE, "USD", /*open=*/true);
+        AddInvite(measurements, n, NOW - 30 * HOUR, water, "MXN", /*open=*/true);
+    }
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 5);
+    // The 72nd hour is the last: one made 72 hours ago is still out, one made a second earlier is not.
+    AddInvite(measurements, 200, NOW - 72 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 4);
+    AddInvite(measurements, 201, NOW - 72 * HOUR - 1, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 4);
+    // One of them serves: it is no longer out.
+    BOOST_REQUIRE(measurements.MarkInviteUsed(Id("inviteUSD0", 1)));
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 5);
+    // As many out as wanted, or more: nothing is sent.
+    for (int n = 300; n < 305; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 0);
+    for (int n = 305; n < 330; ++n) AddInvite(measurements, n, NOW - 30 * HOUR, water, "USD", /*open=*/true);
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x02, "USD"), 0);
+    // The exchange rate draw has its own: nothing stored, 400 wanted, 10 out, and the draw's 50 at most.
+    BOOST_CHECK_EQUAL(Count(Invitations(), 0x03, "USD"), 50);
+}
+
+// ---------------------------------------------------------------------------
+// The share of invitations answered is measured on invitations whose time to
+// answer is over: those made in the day that ended 72 hours before the block
+// before. Of those, how many served.
+//
+// Before: the measurements of the last 24 hours were set against the
+// invitations made in the same 24 hours. An invitation just sent had had no
+// time to be answered, so from the second block of a day the share fell to
+// its floor and every draw sent all it could (independent review of
+// 13 December 2026; decided on 13 and 14 December).
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(the_share_is_measured_on_invitations_whose_time_to_answer_is_over)
+{
+    const auto water{MeasurementType::WATER_PRICE};
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    const auto sent{[&](CMeasurementDB& db, uint8_t kind = 0x02) { return Count(BlockInvitations(identity, db, PREVIOUS, NOW, 102), kind, "USD"); }};
+
+    // The flaw: 2 water prices in the day, and 400 invitations sent an hour ago that nobody has
+    // had time to answer. One answer for two is assumed, 396 are wanted, 400 are out: nothing more.
+    {
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 2; ++n) AddWater(db, n, NOW - HOUR);
+        for (int n = 1; n <= 400; ++n) AddInvite(db, n, NOW - HOUR, water, "USD", /*open=*/true);
+        BOOST_CHECK_MESSAGE(sent(db) == 0, sent(db) << " invitations sent when 400 just sent are still out for 396 wanted, not 0");
+    }
+
+    // Measured: of 100 invitations whose time is over, 25 served. 10 water prices missing: 40 to send.
+    {
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 190; ++n) AddWater(db, n, NOW - HOUR);
+        for (int n = 1; n <= 100; ++n) AddInvite(db, n, NOW - 80 * HOUR, water, "USD", /*open=*/n > 25);
+        BOOST_CHECK_MESSAGE(sent(db) == 40, "one answer for four on the invitations whose time is over, 10 missing: " << sent(db) << " sent, not 40");
+
+        // The window is the day that ended 72 hours before: from 96 hours before, to one second before 72.
+        // Served ones made exactly 72 hours before are not in it (they could still be answered at that second)...
+        for (int n = 1; n <= 100; ++n) AddInvite(db, 1000 + n, NOW - 72 * HOUR);
+        BOOST_CHECK_MESSAGE(sent(db) == 40, "invitations made exactly 72 hours before count as over: " << sent(db) << " sent, not 40");
+        // ...one second earlier they are: 125 served of 200, 16 to send.
+        for (int n = 1; n <= 100; ++n) AddInvite(db, 2000 + n, NOW - 72 * HOUR - 1);
+        BOOST_CHECK_MESSAGE(sent(db) == 16, "125 served of 200: " << sent(db) << " sent, not 16");
+        // The first second of the window counts: 100 more that did not serve, 125 of 300, 24 to send.
+        for (int n = 1; n <= 100; ++n) AddInvite(db, 3000 + n, NOW - 96 * HOUR, water, "USD", /*open=*/true);
+        BOOST_CHECK_MESSAGE(sent(db) == 24, "125 served of 300: " << sent(db) << " sent, not 24");
+        // One second before it does not.
+        for (int n = 1; n <= 100; ++n) AddInvite(db, 4000 + n, NOW - 96 * HOUR - 1, water, "USD", /*open=*/true);
+        BOOST_CHECK_MESSAGE(sent(db) == 24, "invitations older than the window count: " << sent(db) << " sent, not 24");
+        // Neither do the other kind and another currency.
+        for (int n = 1; n <= 100; ++n) {
+            AddInvite(db, n, NOW - 80 * HOUR, MeasurementType::EXCHANGE_RATE, "USD", /*open=*/true);
+            AddInvite(db, n, NOW - 80 * HOUR, water, "MXN", /*open=*/true);
+        }
+        BOOST_CHECK_EQUAL(sent(db), 24);
+
+        // The exchange rate draw is sized by its own counts: 190 rates in the day; of its invitations
+        // whose time is over (the 100 above, which did not serve, and 60 more of which 20 served),
+        // 20 served of 160: one for eight, 80 wanted, and 50 at most in a draw.
+        for (int n = 1; n <= 190; ++n) AddRate(db, n, NOW - HOUR);
+        for (int n = 1; n <= 60; ++n) AddInvite(db, 5000 + n, NOW - 80 * HOUR, MeasurementType::EXCHANGE_RATE, "USD", /*open=*/n > 20);
+        BOOST_CHECK_MESSAGE(sent(db, 0x03) == 50, "exchange rates: " << sent(db, 0x03) << " sent, not 50");
+        BOOST_CHECK_EQUAL(sent(db), 24);
+    }
+    {
+        // The same with only its own 60: 20 served of 60, one for three, 10 missing: 30 to send.
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 190; ++n) AddRate(db, n, NOW - HOUR);
+        for (int n = 1; n <= 60; ++n) AddInvite(db, n, NOW - 80 * HOUR, MeasurementType::EXCHANGE_RATE, "USD", /*open=*/n > 20);
+        BOOST_CHECK_MESSAGE(sent(db, 0x03) == 30, "exchange rates, 20 served of 60: " << sent(db, 0x03) << " sent, not 30");
+    }
+
+    // The floor is one answer for ten: 2 served of 100, 4 missing: 40 to send. (At one for a hundred,
+    // or with no floor, it would be 200, and 50 sent, the most of a draw.)
+    {
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 196; ++n) AddWater(db, n, NOW - HOUR);
+        for (int n = 1; n <= 100; ++n) AddInvite(db, n, NOW - 80 * HOUR, water, "USD", /*open=*/n > 2);
+        BOOST_CHECK_MESSAGE(sent(db) == 40, "2 served of 100 and 4 missing: " << sent(db) << " sent, not 40");
+    }
+
+    // Under 20 invitations whose time is over, nothing is measured: one answer for two. 3 missing: 6.
+    // With the twentieth, none having served: the floor, 30.
+    {
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 197; ++n) AddWater(db, n, NOW - HOUR);
+        for (int n = 1; n <= 19; ++n) AddInvite(db, n, NOW - 80 * HOUR, water, "USD", /*open=*/true);
+        BOOST_CHECK_EQUAL(sent(db), 6);
+        AddInvite(db, 20, NOW - 80 * HOUR, water, "USD", /*open=*/true);
+        BOOST_CHECK_MESSAGE(sent(db) == 30, "20 invitations whose time is over, none served, 3 missing: " << sent(db) << " sent, not 30");
+    }
+
+    // The counts are read from the index: no record of a measurement is read and decoded for them.
+    {
+        CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+        for (int n = 1; n <= 190; ++n) AddWater(db, n, NOW - HOUR);
+        for (int n = 1; n <= 190; ++n) AddRate(db, n, NOW - HOUR);
+        const uint64_t before{db.RangeRecordsRead()};
+        BOOST_CHECK_EQUAL(sent(db), 20);
+        BOOST_CHECK_MESSAGE(db.RangeRecordsRead() == before, db.RangeRecordsRead() - before << " records of measurements were read to count them");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

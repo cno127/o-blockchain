@@ -100,6 +100,61 @@ void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
     batch.Erase(std::make_pair(DB_EXCHANGE_RATE, id));
 }
 
+//! The invitations of one kind for one currency are one lane, in the order of their dates.
+std::string InviteLane(MeasurementType type, const std::string& currency)
+{
+    return std::to_string(static_cast<int>(type)) + "/" + currency;
+}
+
+RangeKey InviteKey(const MeasurementInvite& invite, const uint256& id)
+{
+    return RangeKey{DB_INVITE_BY_LANE, InviteLane(invite.type, invite.currency_code), TimeKey(invite.created_at), id};
+}
+
+RangeKey OpenInviteKey(const MeasurementInvite& invite, const uint256& id)
+{
+    return RangeKey{DB_INVITE_OPEN_BY_LANE, InviteLane(invite.type, invite.currency_code), TimeKey(invite.created_at), id};
+}
+
+//! How many keys of one lane of an index lie in a window of time, both ends included.
+size_t CountLane(CDBWrapper& db, uint8_t prefix, const std::string& lane, int64_t start_time, int64_t end_time)
+{
+    const uint64_t last{TimeKey(end_time)};
+    size_t count{0};
+    std::unique_ptr<CDBIterator> iterator(db.NewIterator());
+    for (iterator->Seek(RangeKey{prefix, lane, TimeKey(start_time), uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        if (!iterator->GetKey(key) || key.prefix != prefix || key.lane != lane || key.time > last) break;
+        ++count;
+    }
+    return count;
+}
+
+//! Present once the index covers every invitation.
+const std::pair<uint8_t, std::string> INVITE_INDEX_MARKER{DB_MEASUREMENT_VERSION, "invite_index_1"};
+
+void PutInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id, const MeasurementInvite& invite)
+{
+    MeasurementInvite old;
+    if (db.Read(std::make_pair(DB_INVITE, id), old)) {
+        batch.Erase(InviteKey(old, id));
+        batch.Erase(OpenInviteKey(old, id));
+    }
+    batch.Write(std::make_pair(DB_INVITE, id), invite);
+    batch.Write(InviteKey(invite, id), uint8_t{1});
+    if (!invite.is_used) batch.Write(OpenInviteKey(invite, id), uint8_t{1});
+}
+
+void DropInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id)
+{
+    MeasurementInvite old;
+    if (db.Read(std::make_pair(DB_INVITE, id), old)) {
+        batch.Erase(InviteKey(old, id));
+        batch.Erase(OpenInviteKey(old, id));
+    }
+    batch.Erase(std::make_pair(DB_INVITE, id));
+}
+
 } // namespace
 
 CMeasurementDB::CMeasurementDB(size_t cache_size, bool memory_only, bool wipe_data)
@@ -114,6 +169,7 @@ CMeasurementDB::CMeasurementDB(size_t cache_size, bool memory_only, bool wipe_da
     try {
         m_db = std::make_unique<CDBWrapper>(db_params);
         EnsureRangeIndex();
+        EnsureInviteIndex();
         LogPrintf("O Measurement DB: Opened database at %s (cache: %d MB, memory_only: %d)\n",
                   fs::PathToString(db_params.path), cache_size / (1024 * 1024), memory_only);
     } catch (const std::exception& e) {
@@ -374,7 +430,7 @@ bool CMeasurementDB::WriteInvite(const uint256& invite_id, const MeasurementInvi
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Write(std::make_pair(DB_INVITE, invite_id), invite);
+    PutInvite(*m_db, batch, invite_id, invite);
     
     bool success = m_db->WriteBatch(batch, true);
     
@@ -433,9 +489,74 @@ bool CMeasurementDB::EraseInvite(const uint256& invite_id)
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
-    batch.Erase(std::make_pair(DB_INVITE, invite_id));
+    DropInvite(*m_db, batch, invite_id);
     
     return m_db->WriteBatch(batch, true);
+}
+
+size_t CMeasurementDB::CountWaterPricesInRange(const std::string& currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_WATER_BY_CURRENCY, currency, start_time, end_time);
+}
+
+size_t CMeasurementDB::CountExchangeRatesInRange(const std::string& from_currency, const std::string& to_currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_EXCHANGE_BY_PAIR, from_currency + "/" + to_currency, start_time, end_time);
+}
+
+size_t CMeasurementDB::CountInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_INVITE_BY_LANE, InviteLane(type, currency), start_time, end_time);
+}
+
+size_t CMeasurementDB::CountOpenInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const
+{
+    LOCK(m_db_mutex);
+    return CountLane(*m_db, DB_INVITE_OPEN_BY_LANE, InviteLane(type, currency), start_time, end_time);
+}
+
+size_t CMeasurementDB::EnsureInviteIndex()
+{
+    LOCK(m_db_mutex);
+    if (m_db->Exists(INVITE_INDEX_MARKER)) return 0;
+    CDBBatch batch(*m_db);
+    size_t indexed{0};
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(DB_INVITE); iterator->Valid(); iterator->Next()) {
+        std::pair<uint8_t, uint256> key;
+        if (!iterator->GetKey(key) || key.first != DB_INVITE) break;
+        MeasurementInvite invite;
+        if (!iterator->GetValue(invite)) continue;
+        batch.Write(InviteKey(invite, key.second), uint8_t{1});
+        if (!invite.is_used) batch.Write(OpenInviteKey(invite, key.second), uint8_t{1});
+        ++indexed;
+    }
+    batch.Write(INVITE_INDEX_MARKER, uint8_t{1});
+    if (!m_db->WriteBatch(batch, true)) {
+        LogPrintf("O Measurement DB: could not write the index of the invitations\n");
+        return 0;
+    }
+    if (indexed > 0) LogPrintf("O Measurement DB: built the index of %d invitations\n", indexed);
+    return indexed;
+}
+
+void CMeasurementDB::DropInviteIndexForTest()
+{
+    LOCK(m_db_mutex);
+    CDBBatch batch(*m_db);
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (const uint8_t prefix : {DB_INVITE_BY_LANE, DB_INVITE_OPEN_BY_LANE}) {
+        for (iterator->Seek(prefix); iterator->Valid(); iterator->Next()) {
+            RangeKey key;
+            if (!iterator->GetKey(key) || key.prefix != prefix) break;
+            batch.Erase(key);
+        }
+    }
+    batch.Erase(INVITE_INDEX_MARKER);
+    m_db->WriteBatch(batch, true);
 }
 
 std::vector<MeasurementInvite> CMeasurementDB::GetUserInvites(const CPubKey& user) const
@@ -708,7 +829,7 @@ bool CMeasurementDB::BatchWriteInvites(const std::vector<std::pair<uint256, Meas
     CDBBatch db_batch(*m_db);
     
     for (const auto& [id, invite] : batch) {
-        db_batch.Write(std::make_pair(DB_INVITE, id), invite);
+        PutInvite(*m_db, db_batch, id, invite);
     }
     
     bool success = m_db->WriteBatch(db_batch, true);
@@ -989,6 +1110,8 @@ bool CMeasurementDB::PruneExpiredInvites(int64_t current_time)
         if (iterator->GetValue(invite)) {
             // Prune if used or expired
             if (invite.is_used || invite.expires_at < current_time) {
+                batch.Erase(InviteKey(invite, key.second));
+                batch.Erase(OpenInviteKey(invite, key.second));
                 batch.Erase(std::make_pair(DB_INVITE, key.second));
                 pruned++;
             }

@@ -11,7 +11,10 @@
 #include <measurement/measurement_system.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
+#include <hash.h>
 #include <boost/test/unit_test.hpp>
+
+#include <limits>
 #include <util/strencodings.h>
 #include <uint256.h>
 
@@ -531,6 +534,242 @@ BOOST_AUTO_TEST_CASE(a_stored_rate_is_read_back_as_it_was_written)
         if (ReadBack(m).confidence_score != m.confidence_score) ++confidences_changed;
     }
     BOOST_CHECK_MESSAGE(confidences_changed == 0, confidences_changed << " of 200,001 confidence values are not read back as written");
+}
+
+// ---------------------------------------------------------------------------
+// The index of the invitations by date: how many invitations of one kind were
+// made for a currency in a window of time.
+// ---------------------------------------------------------------------------
+
+namespace {
+MeasurementInvite DatedInvite(int n, MeasurementType type, const std::string& currency, int64_t when)
+{
+    MeasurementInvite invite;
+    invite.invite_id = (HashWriter{} << std::string{"dated invite"} << n).GetSHA256();
+    invite.type = type;
+    invite.currency_code = currency;
+    invite.created_at = when;
+    invite.expires_at = when + 1000;
+    return invite;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(invitations_are_counted_by_kind_currency_and_date)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    const auto water{MeasurementType::WATER_PRICE};
+    const auto rate{MeasurementType::EXCHANGE_RATE};
+    const auto count{[&](MeasurementType type, const std::string& currency, int64_t from, int64_t to) {
+        return db->CountInvitesInRange(type, currency, from, to);
+    }};
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 0U);
+
+    for (int n = 0; n < 10; ++n) { // dated 100, 110, ... 190
+        const auto invite{DatedInvite(n, water, "USD", 100 + 10 * n)};
+        BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+    }
+    const auto other_kind{DatedInvite(50, rate, "USD", 150)};
+    const auto other_currency{DatedInvite(51, water, "EUR", 150)};
+    const auto longer_code{DatedInvite(52, water, "USDT", 150)};
+    const auto before_1970{DatedInvite(53, water, "USD", -5)};
+    for (const auto& invite : {other_kind, other_currency, longer_code, before_1970}) BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 10U);
+    BOOST_CHECK_EQUAL(count(water, "USD", -10, 1000), 11U);  // a date before 1970 sorts before, not after
+    BOOST_CHECK_EQUAL(count(water, "USD", 100, 190), 10U);   // both ends included
+    BOOST_CHECK_EQUAL(count(water, "USD", 101, 189), 8U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 150, 150), 1U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 151, 159), 0U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 191, 1000), 0U);
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "EUR", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "USDT", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(count(water, "US", 0, 1000), 0U);
+    BOOST_CHECK_EQUAL(count(rate, "EUR", 0, 1000), 0U);
+
+    // An invitation that has served is still an invitation that was made.
+    const auto third{DatedInvite(3, water, "USD", 130)};
+    BOOST_REQUIRE(db->MarkInviteUsed(third.invite_id));
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 10U);
+    // Written again with another date, another kind: counted where it now is, and only there.
+    auto moved{third};
+    moved.created_at = 500;
+    BOOST_REQUIRE(db->WriteInvite(moved.invite_id, moved));
+    BOOST_CHECK_EQUAL(count(water, "USD", 100, 190), 9U);
+    BOOST_CHECK_EQUAL(count(water, "USD", 500, 500), 1U);
+    moved.type = rate;
+    BOOST_REQUIRE(db->WriteInvite(moved.invite_id, moved));
+    BOOST_CHECK_EQUAL(count(water, "USD", 0, 1000), 9U);
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 2U);
+
+    // Erased: nothing is left behind.
+    BOOST_REQUIRE(db->EraseInvite(moved.invite_id));
+    BOOST_CHECK_EQUAL(count(rate, "USD", 0, 1000), 1U);
+    for (int n = 0; n < 10; ++n) BOOST_REQUIRE(db->EraseInvite(DatedInvite(n, water, "USD", 0).invite_id));
+    for (const auto& invite : {other_kind, other_currency, longer_code, before_1970}) BOOST_REQUIRE(db->EraseInvite(invite.invite_id));
+    BOOST_CHECK_EQUAL(count(water, "USD", -10, 1000), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+BOOST_AUTO_TEST_CASE(an_older_database_gets_its_invitation_index_when_opened)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    for (int n = 0; n < 5; ++n) {
+        const auto invite{DatedInvite(n, MeasurementType::WATER_PRICE, "USD", 100 + n)};
+        BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+    }
+    const uint256 with_index{db->GetStateHash()};
+
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 0U); // the index was kept by every write
+    db->DropInviteIndexForTest(); // the invitations are there, the index is not
+    BOOST_CHECK(db->GetStateHash() != with_index);
+    BOOST_CHECK_EQUAL(db->GetInviteCount(), 5U);
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 0U);
+
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 5U); // what opening the database does
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::WATER_PRICE, "USD", 0, 1000), 5U);
+    BOOST_CHECK(db->GetStateHash() == with_index);
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 0U); // built once: a second opening reads nothing
+    BOOST_CHECK(db->GetStateHash() == with_index);
+}
+
+BOOST_AUTO_TEST_CASE(invitations_written_together_or_pruned_keep_the_index_right)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    std::vector<std::pair<uint256, MeasurementInvite>> together;
+    for (int n = 0; n < 6; ++n) {
+        const auto invite{DatedInvite(n, MeasurementType::EXCHANGE_RATE, "MXN", 100 + n)}; // each ends 1,000 later
+        together.emplace_back(invite.invite_id, invite);
+    }
+    BOOST_REQUIRE(db->BatchWriteInvites(together));
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 6U);
+    BOOST_REQUIRE(db->MarkInviteUsed(together[5].first));
+    // Pruned at 1,102: the one that served (the last), and the two that ended at 1,100 and 1,101.
+    BOOST_REQUIRE(db->PruneExpiredInvites(1102));
+    BOOST_CHECK_EQUAL(db->GetInviteCount(), 3U);
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 3U);
+    BOOST_REQUIRE(db->PruneExpiredInvites(5000));
+    BOOST_CHECK_EQUAL(db->CountInvitesInRange(MeasurementType::EXCHANGE_RATE, "MXN", 0, 1000), 0U);
+    BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+// The invitations that have not served, by kind, currency and date.
+BOOST_AUTO_TEST_CASE(the_invitations_that_have_not_served_are_counted_apart)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const uint256 empty{db->GetStateHash()};
+    const auto water{MeasurementType::WATER_PRICE};
+    const auto open{[&](int64_t from, int64_t to) { return db->CountOpenInvitesInRange(water, "USD", from, to); }};
+    const auto made{[&](int64_t from, int64_t to) { return db->CountInvitesInRange(water, "USD", from, to); }};
+    std::vector<MeasurementInvite> invites;
+    for (int n = 0; n < 10; ++n) invites.push_back(DatedInvite(n, water, "USD", 100 + 10 * n)); // dated 100 ... 190
+    for (const auto& invite : invites) BOOST_REQUIRE(db->WriteInvite(invite.invite_id, invite));
+    auto served{DatedInvite(20, water, "USD", 150)};
+    served.is_used = true;
+    BOOST_REQUIRE(db->WriteInvite(served.invite_id, served));
+    const auto other_kind{DatedInvite(21, MeasurementType::EXCHANGE_RATE, "USD", 150)};
+    const auto other_currency{DatedInvite(22, water, "EUR", 150)};
+    BOOST_REQUIRE(db->WriteInvite(other_kind.invite_id, other_kind));
+    BOOST_REQUIRE(db->WriteInvite(other_currency.invite_id, other_currency));
+
+    BOOST_CHECK_EQUAL(made(0, 1000), 11U);
+    BOOST_CHECK_EQUAL(open(0, 1000), 10U);  // the one that served is not out
+    BOOST_CHECK_EQUAL(open(100, 190), 10U); // both ends included
+    BOOST_CHECK_EQUAL(open(101, 189), 8U);
+    BOOST_CHECK_EQUAL(open(101, std::numeric_limits<int64_t>::max()), 9U);
+    BOOST_CHECK_EQUAL(db->CountOpenInvitesInRange(MeasurementType::EXCHANGE_RATE, "USD", 0, 1000), 1U);
+    BOOST_CHECK_EQUAL(db->CountOpenInvitesInRange(water, "EUR", 0, 1000), 1U);
+
+    // One serves: it is still an invitation that was made, and no longer out.
+    BOOST_REQUIRE(db->MarkInviteUsed(invites[3].invite_id));
+    BOOST_CHECK_EQUAL(made(0, 1000), 11U);
+    BOOST_CHECK_EQUAL(open(0, 1000), 9U);
+    // The block that used it leaves the chain: the record is written back as it was, and it is out again.
+    BOOST_REQUIRE(db->WriteInvite(invites[3].invite_id, invites[3]));
+    BOOST_CHECK_EQUAL(open(0, 1000), 10U);
+    // Written again with another date while out: counted where it now is.
+    auto moved{invites[4]};
+    moved.created_at = 500;
+    moved.expires_at = 1500;
+    BOOST_REQUIRE(db->WriteInvite(moved.invite_id, moved));
+    BOOST_CHECK_EQUAL(open(100, 190), 9U);
+    BOOST_CHECK_EQUAL(open(500, 500), 1U);
+
+    // A database without the index gets both parts when opened.
+    const uint256 with_index{db->GetStateHash()};
+    db->DropInviteIndexForTest();
+    BOOST_CHECK_EQUAL(open(0, 1000), 0U);
+    BOOST_CHECK_EQUAL(db->EnsureInviteIndex(), 13U);
+    BOOST_CHECK_EQUAL(open(0, 1000), 10U);
+    BOOST_CHECK(db->GetStateHash() == with_index);
+
+    // Pruned, erased: nothing left behind.
+    BOOST_REQUIRE(db->PruneExpiredInvites(1195)); // those that ended before 1,195, and the one that served
+    BOOST_CHECK_EQUAL(open(0, 1000), 1U);         // the one moved to 500
+    BOOST_REQUIRE(db->EraseInvite(moved.invite_id));
+    BOOST_REQUIRE(db->EraseInvite(other_kind.invite_id));
+    BOOST_REQUIRE(db->EraseInvite(other_currency.invite_id));
+    BOOST_CHECK(db->GetStateHash() == empty);
+}
+
+// The measurements of a window of time are counted from the range index, with
+// no record read: the same number as the size of what the range query answers.
+BOOST_AUTO_TEST_CASE(measurements_are_counted_from_the_index)
+{
+    auto db = std::make_unique<CMeasurementDB>(2 << 20, true, false);
+    const int64_t t{1'800'000'000};
+    const auto water{[&](int n, const std::string& currency, int64_t when) {
+        WaterPriceMeasurement m;
+        m.measurement_id = MakeTestUint256(7000 + n);
+        m.currency_code = currency;
+        m.timestamp = when;
+        BOOST_REQUIRE(db->WriteWaterPrice(m.measurement_id, m));
+        return m.measurement_id;
+    }};
+    const auto rate{[&](int n, const std::string& from, const std::string& to, int64_t when) {
+        ExchangeRateMeasurement m;
+        m.measurement_id = MakeTestUint256(8000 + n);
+        m.from_currency = from;
+        m.to_currency = to;
+        m.exchange_rate = 1.0;
+        m.timestamp = when;
+        BOOST_REQUIRE(db->WriteExchangeRate(m.measurement_id, m));
+        return m.measurement_id;
+    }};
+    for (int n = 0; n < 7; ++n) water(n, "USD", t + n);            // t .. t+6
+    for (int n = 0; n < 3; ++n) water(100 + n, "EUR", t + n);
+    for (int n = 0; n < 5; ++n) rate(n, "OUSD", "USD", t + n);     // t .. t+4
+    for (int n = 0; n < 2; ++n) rate(100 + n, "OEUR", "EUR", t + n);
+    rate(200, "USD", "OUSD", t);                                   // the pair the other way round is another pair
+
+    const uint64_t read_before{db->RangeRecordsRead()};
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 7U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 1, t + 5), 5U); // both ends included
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 7, t + 99), 0U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("EUR", 0, t + 99), 3U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("MXN", 0, t + 99), 0U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t, t + 4), 5U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t + 1, t + 3), 3U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OEUR", "EUR", 0, t + 99), 2U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("USD", "OUSD", 0, t + 99), 1U);
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "EUR", 0, t + 99), 0U);
+    BOOST_CHECK_MESSAGE(db->RangeRecordsRead() == read_before, "records were read to count them");
+    // The same numbers as the range queries.
+    BOOST_CHECK_EQUAL(db->GetWaterPricesInRange("USD", t + 1, t + 5).size(), 5U);
+    BOOST_CHECK_EQUAL(db->GetExchangeRatesInRange("OUSD", "USD", t + 1, t + 3).size(), 3U);
+
+    // The counts follow an erase and a record written again under another date.
+    BOOST_REQUIRE(db->EraseWaterPrice(MakeTestUint256(7000)));
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 6U);
+    WaterPriceMeasurement moved{*db->ReadWaterPrice(MakeTestUint256(7001))};
+    moved.timestamp = t + 50;
+    BOOST_REQUIRE(db->WriteWaterPrice(moved.measurement_id, moved));
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t, t + 6), 5U);
+    BOOST_CHECK_EQUAL(db->CountWaterPricesInRange("USD", t + 50, t + 50), 1U);
+    BOOST_REQUIRE(db->EraseExchangeRate(MakeTestUint256(8000)));
+    BOOST_CHECK_EQUAL(db->CountExchangeRatesInRange("OUSD", "USD", t, t + 4), 4U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

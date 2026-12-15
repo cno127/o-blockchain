@@ -13,6 +13,7 @@
 #include <tinyformat.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <tuple>
 
@@ -29,11 +30,23 @@ int KindOrder(MeasurementType type) { return type == MeasurementType::WATER_PRIC
 bool HasFiat(const std::string& o_currency) { return o_currency.size() == 4 && o_currency[0] == 'O'; }
 } // namespace
 
-int InvitationsWanted(int measurements_in_window)
+int InvitationsWanted(int measurements_in_window, int settled_invitations, int settled_served)
 {
     if (measurements_in_window >= MEASUREMENT_TARGET_PER_DAY) return 0;
-    const int missing{MEASUREMENT_TARGET_PER_DAY - std::max(measurements_in_window, 0)};
-    return (missing * 100 + ASSUMED_ANSWERS_PER_100_INVITATIONS - 1) / ASSUMED_ANSWERS_PER_100_INVITATIONS;
+    const int64_t missing{MEASUREMENT_TARGET_PER_DAY - std::max(measurements_in_window, 0)};
+    // The share of invitations answered, as `answers` for `sent`. Whole numbers only.
+    int64_t answers{ASSUMED_ANSWERS_PER_100_INVITATIONS};
+    int64_t sent{100};
+    if (settled_invitations >= MIN_INVITATIONS_FOR_MEASURED_SHARE) {
+        sent = settled_invitations;
+        answers = std::clamp<int64_t>(settled_served, 0, sent); // one answer per invitation at most
+        if (answers * 100 < sent * MIN_ANSWERS_PER_100_INVITATIONS) {
+            answers = MIN_ANSWERS_PER_100_INVITATIONS;
+            sent = 100;
+        }
+    }
+    const int64_t wanted{(missing * sent + answers - 1) / answers};
+    return static_cast<int>(std::min<int64_t>(wanted, std::numeric_limits<int>::max()));
 }
 
 std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
@@ -59,7 +72,9 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
     std::vector<int> asked;
     int asking{0};
     for (const InvitationDraw& draw : draws) {
-        asked.push_back(InvitationsWanted(draw.measurements_in_window));
+        // What is wanted, less what is already out and may still be answered.
+        const int wanted{InvitationsWanted(draw.measurements_in_window, draw.settled_invitations, draw.settled_served)};
+        asked.push_back(std::max(0, wanted - std::min(wanted, std::max(draw.open_invitations, 0))));
         if (asked.back() > 0) ++asking;
     }
     if (asking == 0) return invitations;
@@ -103,10 +118,23 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
     for (auto& [o_currency, pool] : EligibleMeasurersByCurrency(identity_db, previous_block_time)) {
         if (!HasFiat(o_currency) || pool.empty()) continue;
         const std::string fiat{o_currency.substr(1)};
-        const int water{static_cast<int>(measurement_db.GetWaterPricesInRange(fiat, from, previous_block_time).size())};
-        const int rates{static_cast<int>(measurement_db.GetExchangeRatesInRange(o_currency, fiat, from, previous_block_time).size())};
-        draws.push_back({o_currency, MeasurementType::WATER_PRICE, pool, water});
-        draws.push_back({o_currency, MeasurementType::EXCHANGE_RATE, std::move(pool), rates});
+        // Every count is read from an index: no record is read for them.
+        const auto as_int{[](size_t count) { return static_cast<int>(std::min<size_t>(count, std::numeric_limits<int>::max())); }};
+        const int water{as_int(measurement_db.CountWaterPricesInRange(fiat, from, previous_block_time))};
+        const int rates{as_int(measurement_db.CountExchangeRatesInRange(o_currency, fiat, from, previous_block_time))};
+        // The invitations still out: not served, made in the last 72 hours (the longest time to answer).
+        const int64_t answerable_from{previous_block_time - INVITE_ANSWER_SECONDS_OFFLINE};
+        // The invitations whose time to answer is over: made in the day before that. The share
+        // answered is measured on them: how many were made, how many of those did not serve.
+        const int64_t settled_from{answerable_from - ANSWER_SHARE_WINDOW_SECONDS};
+        const int64_t settled_to{answerable_from - 1};
+        for (const MeasurementType type : {MeasurementType::WATER_PRICE, MeasurementType::EXCHANGE_RATE}) {
+            const int made{as_int(measurement_db.CountInvitesInRange(type, fiat, settled_from, settled_to))};
+            const int not_served{as_int(measurement_db.CountOpenInvitesInRange(type, fiat, settled_from, settled_to))};
+            const int out{as_int(measurement_db.CountOpenInvitesInRange(type, fiat, answerable_from, std::numeric_limits<int64_t>::max()))};
+            draws.push_back({o_currency, type, pool, type == MeasurementType::WATER_PRICE ? water : rates,
+                             made, std::max(0, made - not_served), out});
+        }
     }
     return DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height);
 }

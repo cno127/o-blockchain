@@ -24,6 +24,7 @@
 #include <consensus/stabilization_consensus.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/validation.h>
+#include <hash.h>
 #include <key.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
@@ -1453,6 +1454,50 @@ BOOST_AUTO_TEST_CASE(the_time_of_the_reports_is_the_later_of_the_clock_and_the_l
     BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0 + 2 * HOUR);
     SetMockTime(t0 - HOUR); // and behind it
     BOOST_CHECK_EQUAL(OMeasurement::ReportTime(), t0);
+}
+
+// The invitations already out are subtracted from what a block sends (decided
+// 13 December 2026). Nothing is measured: 200 measurements missing, 400
+// invitations wanted at one answer for two.
+BOOST_AUTO_TEST_CASE(a_block_invites_nobody_when_the_invitations_out_cover_what_is_missing)
+{
+    // A block four days after the chain of the test: its two invitations are the only ones of the
+    // last three days, and too few for the share to be measured.
+    const int64_t t{TipTime() + 4 * DAY};
+    SetMockTime(t);
+    BOOST_REQUIRE(Submit(NewBlock({}, t)));
+    const auto out{[&](int n) {
+        OMeasurement::MeasurementInvite invite;
+        invite.invite_id = (HashWriter{} << std::string{"an invitation out"} << n).GetSHA256();
+        invite.invited_user = m_user;
+        invite.type = OMeasurement::MeasurementType::WATER_PRICE;
+        invite.currency_code = "USD";
+        invite.created_at = t - 30 * HOUR; // still answerable, and older than the day over which the share is measured
+        invite.expires_at = invite.created_at + 72 * HOUR;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+        return invite.invite_id;
+    }};
+    const auto water_invitations{[&](const CBlock& block) {
+        int count{0};
+        for (const auto& invitation : CoinbaseInvitations(block)) count += invitation.measurement_type == 0x02;
+        return count;
+    }};
+    SetMockTime(t + 600);
+    // 399 water price invitations are out for the dollar (398 and the one of the block above): one is still wanted.
+    uint256 last;
+    for (int n = 1; n <= 398; ++n) last = out(n);
+    BOOST_CHECK_EQUAL(water_invitations(*NewBlock({}, t + 600)), 1);
+    // 400 are out: no water price invitation; the exchange rate has one out of 400 wanted and is still asked.
+    out(399);
+    const auto block{NewBlock({}, t + 600)};
+    BOOST_CHECK_MESSAGE(water_invitations(*block) == 0, "400 invitations wanted and 400 out: the block still carries a water price invitation");
+    BOOST_CHECK_EQUAL(CoinbaseInvitations(*block).size(), 1U);
+    // One of them serves: one is wanted again.
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->MarkInviteUsed(last));
+    BOOST_CHECK_EQUAL(water_invitations(*NewBlock({}, t + 600)), 1);
+    // Every node agrees: the block built with 400 out is refused now that 399 are, the one built now is accepted.
+    BOOST_CHECK_MESSAGE(!Submit(block), "a block without the invitation that is wanted was accepted");
+    BOOST_CHECK(Submit(NewBlock({}, t + 600)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
