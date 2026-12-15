@@ -114,7 +114,7 @@ otherwise.
 
 The first two keep the measurement loop from running; start there.
 
-- **Nobody is invited by the protocol and nobody is paid for measuring**
+- **Nobody is paid for measuring**
   ([#16](https://github.com/cno127/o-blockchain/issues/16)). The rules are
   decided (random draw from the eligible users, payment once validated, one
   "no" discards). Coded: every block carries the invitations it draws from
@@ -122,8 +122,9 @@ The first two keep the measurement loop from running; start there.
   carries others is refused; nobody else invites (an invitation sent by an
   ordinary transaction is not accepted, and no command builds one); an
   invitation serves once and is answered within 24 hours online or 72 hours
-  offline. Not coded: the numbers sent are fixed settings, and no measurement
-  is paid.
+  offline; the number a block sends follows the share of invitations
+  answered, measured on those whose time to answer is over, less the
+  invitations still out. Not coded: no measurement is paid.
 - **A measurement counts without being validated**
   ([#19](https://github.com/cno127/o-blockchain/issues/19)): it is stored
   as validated at once and a validator's yes or no is never read. Its
