@@ -4964,38 +4964,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         return;
     }
 
-    // O Blockchain: Request for measurement invitations
-    if (msg_type == NetMsgType::GETMEASUREINV) {
-        CGetMeasureInv getmeasureinv;
-        vRecv >> getmeasureinv;
-
-        LogDebug(BCLog::NET, "received getmeasureinv for user %s from peer=%d\n",
-                 getmeasureinv.user_pubkey.GetPubKey().GetID().GetHex().c_str(), pfrom.GetId());
-
-        // Get invites for the requested user
-        if (OMeasurement::g_measurement_db) {
-            std::vector<OMeasurement::MeasurementInvite> user_invites =
-                OMeasurement::g_measurement_db->GetUserInvites(getmeasureinv.user_pubkey.GetPubKey());
-
-            // Filter to only active invites
-            std::vector<OMeasurement::MeasurementInvite> active_invites;
-            int64_t current_time = GetTime();
-            for (const auto& invite : user_invites) {
-                if (!invite.is_used && !invite.is_expired && invite.expires_at > current_time) {
-                    active_invites.push_back(invite);
-                }
-            }
-
-            // Send response if we have any active invites
-            if (!active_invites.empty()) {
-                CMeasureInv measureinv(active_invites);
-                MakeAndPushMessage(pfrom, NetMsgType::MEASUREINV, measureinv);
-                LogDebug(BCLog::NET, "O Blockchain: Sent %d active invitations to peer=%d\n",
-                         active_invites.size(), pfrom.GetId());
-            }
-        }
-        return;
-    }
+    // There is no request for a user's invitations. One was written here
+    // ("getmeasureinv"), with an answer that read every invitation ever
+    // stored; its name did not fit a message header, so it never ran.
+    // Invitations are in the blocks: nobody needs to ask a peer for them.
 
     // Ignore unknown commands for extensibility
     LogDebug(BCLog::NET, "Unknown command \"%s\" from peer=%d\n", SanitizeString(msg_type), pfrom.GetId());
