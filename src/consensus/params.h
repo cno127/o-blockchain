@@ -99,6 +99,15 @@ struct Params {
      * Empty on every network today: no provider has been named, so no approval can verify.
      */
     std::vector<OLaunchIdentityProvider> o_launch_identity_providers;
+    /**
+     * How many eligible users a currency needs before its users are invited to
+     * measure (decided 15 December 2026). Under it the currency gets no
+     * invitation, so no measurement, and is neither minted nor fined: a few
+     * people, or one alone, would otherwise decide its averages.
+     * 100 on the main network, 10 on the test networks; on the local
+     * regression network 1, or what -ominmeasurerpool gives.
+     */
+    int o_min_measurer_pool{100};
     int nSubsidyHalvingInterval;
     /**
      * Hashes of blocks that

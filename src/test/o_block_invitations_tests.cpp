@@ -6,6 +6,8 @@
 // nobody invites; the people asked are drawn from the eligible users, and the
 // invitations travel as extra outputs on the miner's reward transaction).
 
+#include <chainparams.h>
+#include <common/args.h>
 #include <consensus/brightid_integration.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/validation.h>
@@ -20,6 +22,7 @@
 #include <pubkey.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <util/chaintype.h>
 #include <util/strencodings.h>
 
 #include <boost/test/unit_test.hpp>
@@ -148,7 +151,7 @@ struct Databases : BasicTestingSetup {
     CMeasurementDB measurements{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
     std::vector<CMeasurementInviteData> Invitations(int height = 102, const uint256& previous = PREVIOUS, int64_t time = NOW)
     {
-        return BlockInvitations(identity, measurements, previous, time, height);
+        return BlockInvitations(identity, measurements, previous, time, height, /*min_pool=*/1);
     }
 };
 } // namespace
@@ -329,7 +332,7 @@ BOOST_AUTO_TEST_CASE(the_same_state_gives_the_same_invitations)
     for (int n = 80; n >= 1; --n) AddUser(other, n, n % 3 == 0 ? "MEX:OMXN" : "USA:OUSD");
     const auto invitations{Invitations()};
     BOOST_CHECK_EQUAL(invitations.size(), 26U * 2 + 50U * 2);
-    BOOST_CHECK(Fingerprint(invitations) == Fingerprint(BlockInvitations(other, measurements, PREVIOUS, NOW, 102)));
+    BOOST_CHECK(Fingerprint(invitations) == Fingerprint(BlockInvitations(other, measurements, PREVIOUS, NOW, 102, /*min_pool=*/1)));
     BOOST_CHECK(Fingerprint(invitations) == Fingerprint(Invitations()));
     // Another block before, another height: other people, other identifiers.
     BOOST_CHECK(Fingerprint(invitations) != Fingerprint(Invitations(102, uint256{10})));
@@ -397,11 +400,11 @@ BOOST_AUTO_TEST_CASE(a_block_is_refused_unless_it_carries_exactly_its_invitation
 
     const auto verdict{[](const std::vector<CTxOut>& outputs, bool recompute = true) {
         BlockValidationState state;
-        const bool ok{CheckBlockInvitations(BlockWith(outputs), PREVIOUS, NOW, 102, recompute, state)};
+        const bool ok{CheckBlockInvitations(BlockWith(outputs), PREVIOUS, NOW, 102, /*min_pool=*/1, recompute, state)};
         BOOST_CHECK_EQUAL(ok, state.IsValid());
         return ok ? std::string{"accepted"} : state.GetRejectReason();
     }};
-    const std::vector<CTxOut> right{ExpectedInvitationOutputs(PREVIOUS, NOW, 102)};
+    const std::vector<CTxOut> right{ExpectedInvitationOutputs(PREVIOUS, NOW, 102, /*min_pool=*/1)};
     BOOST_REQUIRE_EQUAL(right.size(), 6U);
     BOOST_CHECK_EQUAL(verdict(right), "accepted");
 
@@ -425,14 +428,14 @@ BOOST_AUTO_TEST_CASE(a_block_is_refused_unless_it_carries_exactly_its_invitation
     with_friend[0].scriptPubKey = friend_of_the_miner.ToScript();
     BOOST_CHECK_EQUAL(verdict(with_friend), refused);
     // The invitations of another block.
-    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(uint256{10}, NOW, 102)), refused);
-    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(PREVIOUS, NOW, 103)), refused);
+    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(uint256{10}, NOW, 102, /*min_pool=*/1)), refused);
+    BOOST_CHECK_EQUAL(verdict(ExpectedInvitationOutputs(PREVIOUS, NOW, 103, /*min_pool=*/1)), refused);
 
     // A block this node has already applied is not checked again.
     BOOST_CHECK_EQUAL(verdict({}, /*recompute=*/false), "accepted");
     // A block with no reward transaction.
     BlockValidationState state;
-    BOOST_CHECK(!CheckBlockInvitations(CBlock{}, PREVIOUS, NOW, 102, true, state));
+    BOOST_CHECK(!CheckBlockInvitations(CBlock{}, PREVIOUS, NOW, 102, /*min_pool=*/1, true, state));
     BOOST_CHECK_EQUAL(state.GetRejectReason(), refused);
 
     // Nobody eligible: a block must carry none.
@@ -610,7 +613,7 @@ BOOST_AUTO_TEST_CASE(the_share_is_measured_on_invitations_whose_time_to_answer_i
 {
     const auto water{MeasurementType::WATER_PRICE};
     for (int n = 1; n <= 60; ++n) AddUser(identity, n);
-    const auto sent{[&](CMeasurementDB& db, uint8_t kind = 0x02) { return Count(BlockInvitations(identity, db, PREVIOUS, NOW, 102), kind, "USD"); }};
+    const auto sent{[&](CMeasurementDB& db, uint8_t kind = 0x02) { return Count(BlockInvitations(identity, db, PREVIOUS, NOW, 102, /*min_pool=*/1), kind, "USD"); }};
 
     // The flaw: 2 water prices in the day, and 400 invitations sent an hour ago that nobody has
     // had time to answer. One answer for two is assumed, 396 are wanted, 400 are out: nothing more.
@@ -692,6 +695,87 @@ BOOST_AUTO_TEST_CASE(the_share_is_measured_on_invitations_whose_time_to_answer_i
         const uint64_t before{db.RangeRecordsRead()};
         BOOST_CHECK_EQUAL(sent(db), 20);
         BOOST_CHECK_MESSAGE(db.RangeRecordsRead() == before, db.RangeRecordsRead() - before << " records of measurements were read to count them");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A currency is invited to measure only from a minimum number of eligible
+// users: 100 on the main network, 10 on the test networks (decided 15 December
+// 2026). Under it nobody is invited, for either kind of measurement.
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_currency_under_the_minimum_pool_is_not_invited)
+{
+    CMeasurementDB db{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+    //! How many water price and exchange rate invitations a block sends for a currency.
+    const auto sent{[&](int min_pool, const std::string& fiat = "USD") {
+        const auto all{BlockInvitations(identity, db, PREVIOUS, NOW, 102, min_pool)};
+        return std::pair<int, int>{Count(all, 0x02, fiat), Count(all, 0x03, fiat)};
+    }};
+    const std::pair<int, int> nobody{0, 0};
+    const auto each{[](int n) { return std::pair<int, int>{n, n}; }};
+
+    // Nine eligible users: under a minimum of 10 nobody is invited; with a minimum of 9 all nine are
+    // (a draw takes nobody twice, so nine at most).
+    for (int n = 1; n <= 9; ++n) AddUser(identity, n);
+    BOOST_CHECK(sent(10) == nobody);
+    BOOST_CHECK(sent(9) == each(9));
+    BOOST_CHECK(sent(1) == each(9));
+
+    // Only eligible users count: not one whose verification has run out, not one who is not
+    // active, not one born in another currency.
+    AddUser(identity, 20, "USA:OUSD", /*expires=*/NOW - 1);
+    AddUser(identity, 21, "USA:OUSD", NOW + YEAR, BrightIDStatus::VERIFIED, /*active=*/false);
+    AddUser(identity, 22, "FRA:OEUR");
+    BOOST_CHECK(sent(10) == nobody);
+    // The other currency has one user: under the minimum too, invited when the minimum is 1.
+    BOOST_CHECK(sent(10, "EUR") == nobody);
+    BOOST_CHECK(sent(2, "EUR") == nobody);
+    BOOST_CHECK(sent(1, "EUR") == each(1));
+    BOOST_CHECK(sent(0, "EUR") == each(1));   // a minimum under 1 is read as 1
+    BOOST_CHECK(sent(-7, "EUR") == each(1));
+
+    // The tenth eligible user: the currency is invited, the other still is not.
+    AddUser(identity, 10);
+    BOOST_CHECK(sent(10) == each(10));
+    BOOST_CHECK(sent(11) == nobody);
+    BOOST_CHECK(sent(10, "EUR") == nobody);
+
+    // The minimum of the main network: 99 are not enough, 100 are (50 at most in a draw).
+    for (int n = 101; n <= 189; ++n) AddUser(identity, n);
+    BOOST_CHECK(sent(100) == nobody);
+    AddUser(identity, 190);
+    BOOST_CHECK(sent(100) == each(50));
+}
+
+// The minimum of each network.
+BOOST_AUTO_TEST_CASE(the_minimum_pool_of_each_network)
+{
+    const auto minimum{[](const ArgsManager& args, ChainType chain) { return CreateChainParams(args, chain)->GetConsensus().o_min_measurer_pool; }};
+    const ArgsManager none;
+    BOOST_CHECK_EQUAL(minimum(none, ChainType::MAIN), 100);
+    BOOST_CHECK_EQUAL(minimum(none, ChainType::TESTNET), 10);
+    BOOST_CHECK_EQUAL(minimum(none, ChainType::TESTNET4), 10);
+    BOOST_CHECK_EQUAL(minimum(none, ChainType::SIGNET), 10);
+    BOOST_CHECK_EQUAL(minimum(none, ChainType::REGTEST), 1);
+    BOOST_CHECK_EQUAL(Consensus::Params{}.o_min_measurer_pool, 100); // a network that sets nothing has the strict one
+
+    // The option changes the local regression network, and no other.
+    ArgsManager three;
+    three.ForceSetArg("-ominmeasurerpool", "3");
+    BOOST_CHECK_EQUAL(minimum(three, ChainType::REGTEST), 3);
+    BOOST_CHECK_EQUAL(minimum(three, ChainType::MAIN), 100);
+    BOOST_CHECK_EQUAL(minimum(three, ChainType::TESTNET), 10);
+    BOOST_CHECK_EQUAL(minimum(three, ChainType::TESTNET4), 10);
+    BOOST_CHECK_EQUAL(minimum(three, ChainType::SIGNET), 10);
+    for (const char* good : {"1", "1000000"}) {
+        ArgsManager args;
+        args.ForceSetArg("-ominmeasurerpool", good);
+        BOOST_CHECK_EQUAL(minimum(args, ChainType::REGTEST), std::stoi(good));
+    }
+    for (const char* bad : {"0", "-5", "1000001"}) {
+        ArgsManager args;
+        args.ForceSetArg("-ominmeasurerpool", bad);
+        BOOST_CHECK_THROW(CreateChainParams(args, ChainType::REGTEST), std::runtime_error);
     }
 }
 

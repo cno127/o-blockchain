@@ -45,6 +45,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 #include <functional>
 #include <map>
 
@@ -61,7 +63,7 @@ using OConsensus::g_stabilization_mining;
 constexpr int64_t DAY{24 * 60 * 60};
 const std::string USER_KEY{"block_time_test_user"};
 
-struct OBlockTimeSetup : public RegTestingSetup {
+struct OBlockTimeSetup : public TestingSetup {
     std::unique_ptr<OConsensus::CIdentityUserDB> m_previous_identity_db;
     std::unique_ptr<OMeasurement::CMeasurementDB> m_previous_measurement_db;
     CPubKey m_user;
@@ -69,7 +71,7 @@ struct OBlockTimeSetup : public RegTestingSetup {
     COutPoint m_spendable;   //!< coinbase output of block 1, an OP_TRUE script
     CAmount m_spendable_value{0};
 
-    OBlockTimeSetup()
+    explicit OBlockTimeSetup(TestOpts opts = {}) : TestingSetup{ChainType::REGTEST, opts}
     {
         m_previous_identity_db = std::move(OConsensus::g_brightid_db);
         m_previous_measurement_db = std::move(OMeasurement::g_measurement_db);
@@ -1499,6 +1501,47 @@ BOOST_AUTO_TEST_CASE(a_block_invites_nobody_when_the_invitations_out_cover_what_
     // Every node agrees: the block built with 400 out is refused now that 399 are, the one built now is accepted.
     BOOST_CHECK_MESSAGE(!Submit(block), "a block without the invitation that is wanted was accepted");
     BOOST_CHECK(Submit(NewBlock({}, t + 600)));
+}
+
+// On a chain whose minimum pool is 3 (the option of the local network): the
+// blocks carry no invitation while the currency has one or two eligible
+// users, and carry them from the third. The miner and the check of a block
+// read the same minimum, or the chain would refuse its own blocks.
+struct OPoolOfThreeSetup : public OBlockTimeSetup {
+    OPoolOfThreeSetup() : OBlockTimeSetup{TestOpts{.extra_args = {"-ominmeasurerpool=3"}}} {}
+};
+
+BOOST_FIXTURE_TEST_CASE(a_chain_invites_a_currency_from_its_minimum_pool, OPoolOfThreeSetup)
+{
+    BOOST_REQUIRE_EQUAL(m_node.chainman->GetConsensus().o_min_measurer_pool, 3);
+    const auto stored{[] {
+        return OMeasurement::g_measurement_db->CountInvitesInRange(OMeasurement::MeasurementType::WATER_PRICE, "USD", 0, std::numeric_limits<int64_t>::max());
+    }};
+    // The 101 blocks of the chain of the test, with one eligible user: no invitation.
+    BOOST_CHECK_EQUAL(stored(), 0U);
+    int64_t t{TipTime() + 600};
+    const auto next{[&] {
+        SetMockTime(t);
+        const auto block{NewBlock({}, t)};
+        t += 600;
+        return block;
+    }};
+
+    auto block{next()};
+    BOOST_CHECK(CoinbaseInvitations(*block).empty());
+    BOOST_REQUIRE(Submit(block));
+
+    AddUser("pool_test_user_2", /*expires=*/4000000000);
+    block = next();
+    BOOST_CHECK(CoinbaseInvitations(*block).empty());
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_EQUAL(stored(), 0U);
+
+    AddUser("pool_test_user_3", /*expires=*/4000000000);
+    block = next();
+    BOOST_CHECK_EQUAL(CoinbaseInvitations(*block).size(), 6U); // three users, a water price and an exchange rate each
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_EQUAL(stored(), 3U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

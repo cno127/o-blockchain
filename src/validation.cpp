@@ -2772,7 +2772,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // exception as for the mint: a block already applied is not checked again.
     if (state.IsValid() && pindex->pprev &&
         !OMeasurement::CheckBlockInvitations(block, pindex->pprev->GetBlockHash(), pindex->pprev->GetBlockTime(),
-                                            pindex->nHeight, o_recompute_mint, state)) {
+                                            pindex->nHeight, params.GetConsensus().o_min_measurer_pool, o_recompute_mint, state)) {
         LogPrintf("O Invitations: block refused at height %d: %s\n", pindex->nHeight, state.ToString());
     }
 
