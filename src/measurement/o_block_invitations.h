@@ -41,6 +41,11 @@ class CIdentityUserDB;
  * currency the water price draw, then the exchange rate draw; inside a draw,
  * the order drawn.
  *
+ * Which currencies. A currency whose pool of eligible users is smaller than
+ * the minimum of the network (Consensus::Params::o_min_measurer_pool: 100 on
+ * the main network, 10 on the test networks) gets no invitation, of either
+ * kind (decided 15 December 2026).
+ *
  * How many. For one currency and one kind of measurement:
  *   - the number of measurements wanted in a day is MEASUREMENT_TARGET_PER_DAY;
  *   - the measurements stored in the 24 hours that end at the block before
@@ -127,17 +132,17 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
                                                                         int64_t previous_block_time, int height);
 
 /** The invitations of the block at `height`, from the two databases as the
- *  block before left them. */
+ *  block before left them. `min_pool` is the minimum pool of the network. */
 std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConsensus::CIdentityUserDB& identity_db,
                                                                     const CMeasurementDB& measurement_db,
                                                                     const uint256& previous_block_hash,
-                                                                    int64_t previous_block_time, int height);
+                                                                    int64_t previous_block_time, int height, int min_pool);
 
 /** The outputs that carry these invitations. */
 std::vector<CTxOut> InvitationOutputs(const std::vector<OTransactions::CMeasurementInviteData>& invitations);
 
 /** The same, from the databases of this node. Nothing when one is missing. */
-std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height);
+std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height, int min_pool);
 
 /** The outputs of a reward transaction that are invitations, in order. */
 std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase);
@@ -148,7 +153,7 @@ std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase);
  *  again at startup): the state it was checked against is gone, and nothing is
  *  checked. Returns false with the reason bad-o-invitations-mismatch. */
 bool CheckBlockInvitations(const CBlock& block, const uint256& previous_block_hash, int64_t previous_block_time,
-                           int height, bool recompute, BlockValidationState& state);
+                           int height, int min_pool, bool recompute, BlockValidationState& state);
 
 } // namespace OMeasurement
 

@@ -165,7 +165,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     // from the state after the previous block. Their room is set aside before
     // transactions are chosen.
     const std::vector<CTxOut> invitation_outputs{
-        OMeasurement::ExpectedInvitationOutputs(pindexPrev->GetBlockHash(), pindexPrev->GetBlockTime(), nHeight)};
+        OMeasurement::ExpectedInvitationOutputs(pindexPrev->GetBlockHash(), pindexPrev->GetBlockTime(), nHeight,
+                                                chainparams.GetConsensus().o_min_measurer_pool)};
     for (const CTxOut& output : invitation_outputs) nBlockWeight += WITNESS_SCALE_FACTOR * ::GetSerializeSize(output);
 
     int nPackagesSelected = 0;

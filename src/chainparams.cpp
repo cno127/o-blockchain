@@ -44,6 +44,12 @@ void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& option
 void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& options)
 {
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
+    if (const auto pool{args.GetIntArg("-ominmeasurerpool")}) {
+        if (*pool < 1 || *pool > 1'000'000) {
+            throw std::runtime_error(strprintf("Invalid value (%d) for -ominmeasurerpool: a number of users from 1 to 1000000.", *pool));
+        }
+        options.o_min_measurer_pool = static_cast<int>(*pool);
+    }
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
 
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {

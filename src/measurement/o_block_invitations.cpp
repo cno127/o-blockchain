@@ -110,13 +110,15 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
 std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConsensus::CIdentityUserDB& identity_db,
                                                                     const CMeasurementDB& measurement_db,
                                                                     const uint256& previous_block_hash,
-                                                                    int64_t previous_block_time, int height)
+                                                                    int64_t previous_block_time, int height, int min_pool)
 {
     if (previous_block_time <= 0) return {};
     std::vector<InvitationDraw> draws;
     const int64_t from{previous_block_time - MEASUREMENT_TARGET_WINDOW_SECONDS};
     for (auto& [o_currency, pool] : EligibleMeasurersByCurrency(identity_db, previous_block_time)) {
         if (!HasFiat(o_currency) || pool.empty()) continue;
+        // Too few eligible users for their measurements to mean something: nobody is invited.
+        if (pool.size() < static_cast<size_t>(std::max(min_pool, 1))) continue;
         const std::string fiat{o_currency.substr(1)};
         // Every count is read from an index: no record is read for them.
         const auto as_int{[](size_t count) { return static_cast<int>(std::min<size_t>(count, std::numeric_limits<int>::max())); }};
@@ -147,10 +149,10 @@ std::vector<CTxOut> InvitationOutputs(const std::vector<OTransactions::CMeasurem
     return outputs;
 }
 
-std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height)
+std::vector<CTxOut> ExpectedInvitationOutputs(const uint256& previous_block_hash, int64_t previous_block_time, int height, int min_pool)
 {
     if (!OConsensus::g_brightid_db || !g_measurement_db) return {};
-    return InvitationOutputs(BlockInvitations(*OConsensus::g_brightid_db, *g_measurement_db, previous_block_hash, previous_block_time, height));
+    return InvitationOutputs(BlockInvitations(*OConsensus::g_brightid_db, *g_measurement_db, previous_block_hash, previous_block_time, height, min_pool));
 }
 
 std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase)
@@ -164,14 +166,14 @@ std::vector<CTxOut> ReadInvitationOutputs(const CTransaction& coinbase)
 }
 
 bool CheckBlockInvitations(const CBlock& block, const uint256& previous_block_hash, int64_t previous_block_time,
-                           int height, bool recompute, BlockValidationState& state)
+                           int height, int min_pool, bool recompute, BlockValidationState& state)
 {
     if (!recompute) return true;
     if (block.vtx.empty() || !block.vtx[0] || !block.vtx[0]->IsCoinBase()) {
         if (state.IsValid()) state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-o-invitations-mismatch", "no reward transaction");
         return false;
     }
-    const std::vector<CTxOut> expected{ExpectedInvitationOutputs(previous_block_hash, previous_block_time, height)};
+    const std::vector<CTxOut> expected{ExpectedInvitationOutputs(previous_block_hash, previous_block_time, height, min_pool)};
     const std::vector<CTxOut> carried{ReadInvitationOutputs(*block.vtx[0])};
     if (carried == expected) return true;
     if (state.IsValid()) {
