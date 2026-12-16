@@ -139,7 +139,8 @@ jobs:
             feature_o_test_identity_provider.py \
             feature_o_peer_invitations.py \
             feature_o_no_status_claim.py \
-            feature_o_nobody_invites.py
+            feature_o_nobody_invites.py \
+            feature_o_help_texts.py
 
       - name: Full upstream functional suite (survey, non-blocking)
         if: github.event_name == 'workflow_dispatch' && inputs.full_functional

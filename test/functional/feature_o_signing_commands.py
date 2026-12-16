@@ -107,6 +107,12 @@ class OSigningCommandsTest(BitcoinTestFramework):
 
     def check_signed(self, wallet, what, answer, parse, expect_pubkey=None):
         node = self.nodes[0]
+        # What comes back is not funded and not signed. The note said "Use sendrawtransaction to
+        # broadcast"; the node refuses it as it is.
+        assert_equal(len(node.decoderawtransaction(answer["tx_hex"])["vin"]), 0)
+        assert_raises_rpc_error(-22, "TX decode failed", node.sendrawtransaction, answer["tx_hex"])
+        for word in ("not funded", "not signed", "fundrawtransaction", "signrawtransactionwithwallet", "sendrawtransaction"):
+            assert word in answer["note"], f"{what}: the note does not say '{word}': {answer['note']}"
         pubkey, signed, sig = parse(payload_of(node, answer["tx_hex"]))
         if expect_pubkey is not None:
             assert_equal(pubkey.hex(), expect_pubkey)
