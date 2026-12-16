@@ -64,7 +64,7 @@ public:
     std::string verification_data;           // JSON from identity provider (contains proof)
     std::vector<unsigned char> provider_sig; // Identity provider's signature
     int64_t timestamp;                       // When verification occurred
-    int64_t expiration;                      // When verification expires (0 = never)
+    int64_t expiration;                      // When verification expires (0 = one year after its timestamp)
     OKey o_pubkey;                           // O Blockchain public key to link (algorithm byte + key)
     std::vector<unsigned char> user_sig;     // User's signature (proves ownership of o_pubkey)
     

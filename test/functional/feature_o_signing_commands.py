@@ -73,7 +73,7 @@ def user_verification(payload):
 
 def water_price(payload):
     r = Reader(payload)
-    r.var(); r.take(8)          # currency, price
+    r.var(); r.take(8 + 8 + 1)  # currency, price, container quantity, container unit
     pubkey = r.key()
     r.take(8 + 32); r.var(); r.var()   # timestamp, invitation id, proof type, proof data
     return pubkey, r.data[:r.pos], r.var()
