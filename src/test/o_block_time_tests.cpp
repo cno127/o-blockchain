@@ -390,8 +390,9 @@ BOOST_AUTO_TEST_CASE(computing_the_expected_payments_changes_nothing)
     // The block is built first: while a currency is unstable the node cannot
     // build a block at all (a mint cannot be carried by a block yet, issue #16).
     const auto block{NewBlock({})};
-    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, 0);
-    g_stabilization_mining.UpdateStabilityStatus("OEUR", 1.0, 1.5, 1.0, -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, /*block_time=*/0, 0);
+    g_stabilization_mining.UpdateStabilityStatus("OEUR", 1.0, 1.5, 1.0, /*block_time=*/1, 0);
+    g_stabilization_mining.UpdateStabilityStatus("OEUR", 1.0, 1.5, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
     const int height{102};
 
     const auto first{g_stabilization_mining.CreateStabilizationTransactions(*block, height)};

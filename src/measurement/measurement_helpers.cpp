@@ -802,7 +802,7 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
     for (const auto& change : changes) OConsensus::OJournalCurrencyStatus(change.currency);
     OConsensus::OJournalStoreNoted();
     for (const auto& change : changes) {
-        OConsensus::g_stabilization_mining.UpdateStabilityStatus(change.currency, change.expected, change.observed, change.rate, change.height);
+        OConsensus::g_stabilization_mining.UpdateStabilityStatus(change.currency, change.expected, change.observed, change.rate, block_time, change.height);
     }
 
     LogPrintf("O Measurement: Currency stability recalculation completed. Updated %d currencies.\n", stability_updates);

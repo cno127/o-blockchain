@@ -61,7 +61,7 @@ struct DrawSetup : public RegTestingSetup {
     ~DrawSetup()
     {
         // The stability map has no reset: put the currency back to stable.
-        OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.0, 1.0, 0);
+        OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.0, 1.0, /*block_time=*/0, 0);
         OConsensus::g_brightid_db = std::move(m_previous_db);
     }
 
@@ -168,9 +168,9 @@ BOOST_AUTO_TEST_CASE(another_seed_gives_another_draw)
 BOOST_AUTO_TEST_CASE(the_same_block_gives_the_same_mint_each_time)
 {
     // One currency stable, one unstable for longer than the confirmation range: a mint is due at height 1.
-    OConsensus::g_stabilization_mining.UpdateStabilityStatus(STABLE_CURRENCY, 1.0, 1.0, 1.0, 0);
-    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0,
-                                                             -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(STABLE_CURRENCY, 1.0, 1.0, 1.0, /*block_time=*/0, 0);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0, /*block_time=*/1, 0);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
     const CBlock block{CoinbaseOnlyBlock(1, 7)};
     std::set<std::vector<Txid>> seen;
     for (int i = 0; i < 40; ++i) {
@@ -195,9 +195,9 @@ BOOST_AUTO_TEST_CASE(the_same_block_gives_the_same_mint_each_time)
 // recipient, and nothing lost when the amount does not divide evenly.
 BOOST_AUTO_TEST_CASE(the_mint_pays_exactly_the_formula)
 {
-    OConsensus::g_stabilization_mining.UpdateStabilityStatus(STABLE_CURRENCY, 1.0, 1.0, 1.0, 0);
-    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0,
-                                                             -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(STABLE_CURRENCY, 1.0, 1.0, 1.0, /*block_time=*/0, 0);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0, /*block_time=*/1, 0);
+    OConsensus::g_stabilization_mining.UpdateStabilityStatus(UNSTABLE_CURRENCY, 1.0, 1.5, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
     // A large mint (far more than 100 O each), an uneven one, and a tiny one
     // (fewer units than recipients).
     for (const CAmount value : {CAmount{400'000'060}, CAmount{2'000'140}, CAmount{140}}) {

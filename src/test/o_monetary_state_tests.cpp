@@ -182,7 +182,7 @@ BOOST_FIXTURE_TEST_SUITE(o_monetary_state_tests, OMonetaryStateSetup)
 // short decimal form.
 BOOST_AUTO_TEST_CASE(stored_value_is_read_back_exactly)
 {
-    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0 / 3.0, 0.1 + 0.2, 1e-300, 7);
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0 / 3.0, 0.1 + 0.2, 1e-300, /*block_time=*/0, 7);
     const std::string before{State()};
     BOOST_REQUIRE(!before.empty());
     BOOST_CHECK(!Stored().empty());
@@ -506,6 +506,137 @@ BOOST_AUTO_TEST_CASE(the_statuses_a_block_changes_are_noted_in_its_journal_toget
     BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD").has_value());
     BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OEUR").has_value());
     BOOST_CHECK_MESSAGE(stored == 2, "the journal of a block that changes two statuses was stored " << stored << " times, not 2");
+}
+
+// ---------------------------------------------------------------------------
+// A currency is minted once it has been unstable for 24 hours, counted by the
+// time of the blocks (decided on 15 and 16 December 2026). The wait was 144
+// blocks, whatever time they took.
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(the_wait_before_a_mint_is_24_hours_of_block_time)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto due{[&] { return OConsensus::ShouldTriggerStabilization(*NewBlock(), Height() + 1); }};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const int64_t start{TipTime() + 60};
+
+    // Block 4 finds OUSD unstable: water at 1.50 dollars, the rate at 3.00.
+    AddMeasurements(1'500'000, 3.0, start - 10);
+    mine_at(start);
+    const auto found{g_stabilization_mining.GetStabilityStatus("OUSD")};
+    BOOST_REQUIRE(found.has_value());
+    BOOST_REQUIRE(found->IsUnstable());
+    BOOST_CHECK(!due());
+
+    // One second short of 24 hours: not yet.
+    mine_at(start + DAY - 1);
+    BOOST_CHECK(!due());
+    // 24 hours, three blocks after the first: the next block mints.
+    mine_at(start + DAY);
+    BOOST_CHECK_EQUAL(Height(), 6);
+    BOOST_CHECK_MESSAGE(due(), "unstable for 24 hours of block time, and no mint is due");
+}
+
+BOOST_AUTO_TEST_CASE(many_blocks_in_little_time_do_not_bring_a_mint)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto due{[&] { return OConsensus::ShouldTriggerStabilization(*NewBlock(), Height() + 1); }};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const int64_t start{TipTime() + 60};
+
+    AddMeasurements(1'500'000, 3.0, start - 10);
+    mine_at(start);
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
+    // 150 blocks in 150 seconds.
+    for (int i = 1; i <= 150; ++i) mine_at(start + i);
+    BOOST_CHECK_EQUAL(Height(), 154);
+    BOOST_CHECK_MESSAGE(!due(), "150 blocks in 150 seconds, and a mint is due");
+    // The same chain, 24 hours after the first block: due.
+    mine_at(start + DAY);
+    BOOST_CHECK_MESSAGE(due(), "unstable for 24 hours of block time, and no mint is due");
+}
+
+// The wait runs while blocks check the currency, and starts again when the
+// currency has been stable in between.
+BOOST_AUTO_TEST_CASE(the_wait_counts_checked_time_and_starts_again)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto due{[&] { return OConsensus::ShouldTriggerStabilization(*NewBlock(), Height() + 1); }};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const int64_t start{TipTime() + 60};
+
+    AddMeasurements(1'500'000, 3.0, start - 10);
+    mine_at(start);
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
+
+    // Eight days on, its measurements are older than the 7 days of the average:
+    // the block cannot check the currency. Time without a check does not count.
+    const int64_t later{start + 8 * DAY};
+    mine_at(later);
+    BOOST_CHECK(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
+    BOOST_CHECK(!due());
+
+    // New measurements on target: stable.
+    AddMeasurements(1'500'000, 1.5, later + 10);
+    mine_at(later + 20);
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsStable());
+    BOOST_CHECK(!due());
+
+    // Off target again (the average rate goes to 2.25): the wait starts from this block.
+    AddMeasurements(1'500'000, 3.0, later + 30);
+    mine_at(later + 40);
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
+    BOOST_CHECK(!due());
+    mine_at(later + 40 + DAY - 1);
+    BOOST_CHECK(!due());
+    mine_at(later + 40 + DAY);
+    BOOST_CHECK_MESSAGE(due(), "unstable again for 24 hours of block time, and no mint is due");
+}
+
+// The record of a currency keeps the time of the block that found it unstable
+// and the time of the last block that checked it; the mint is due when the
+// second is 24 hours after the first.
+BOOST_AUTO_TEST_CASE(the_record_keeps_the_two_times_of_the_wait)
+{
+    const int64_t DAY{OConsensus::StabilizationConfig::UNSTABLE_SECONDS};
+    BOOST_CHECK_EQUAL(DAY, 86'400);
+    const auto info{[] { return *g_stabilization_mining.GetStabilityStatus("OUSD"); }};
+
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.5, 1.0, /*block_time=*/1'000, 10);
+    BOOST_CHECK_EQUAL(info().unstable_since_time, 1'000);
+    BOOST_CHECK_EQUAL(info().last_check_time, 1'000);
+    BOOST_CHECK(!OConsensus::IsMintDue(info()));
+    // Nothing is created during the wait.
+    const auto block{NewBlock()};
+    BOOST_CHECK_EQUAL(g_stabilization_mining.CalculateStabilizationCoins(*block, 11), 0);
+    BOOST_CHECK(g_stabilization_mining.CreateStabilizationTransactions(*block, 11).empty());
+    // Still unstable later: the first time stays, the second moves.
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.4, 1.0, /*block_time=*/1'000 + DAY - 1, 11);
+    BOOST_CHECK_EQUAL(info().unstable_since_time, 1'000);
+    BOOST_CHECK_EQUAL(info().last_check_time, 1'000 + DAY - 1);
+    BOOST_CHECK(!OConsensus::IsMintDue(info()));
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.4, 1.0, /*block_time=*/1'000 + DAY, 12);
+    BOOST_CHECK(OConsensus::IsMintDue(info()));
+    BOOST_CHECK(g_stabilization_mining.CalculateStabilizationCoins(*block, 13) > 0); // and once the wait is over, something is
+    // Written and read back, the record holds both times.
+    {
+        DataStream ss{};
+        ss << info();
+        OConsensus::CurrencyStabilityInfo read;
+        ss >> read;
+        BOOST_CHECK_EQUAL(read.unstable_since_time, 1'000);
+        BOOST_CHECK_EQUAL(read.last_check_time, 1'000 + DAY);
+        BOOST_CHECK(OConsensus::IsMintDue(read));
+    }
+    // Stable: no time of instability, and nothing due however long ago it was.
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, /*block_time=*/1'000 + 5 * DAY, 13);
+    BOOST_CHECK_EQUAL(info().unstable_since_time, 0);
+    BOOST_CHECK_EQUAL(info().last_check_time, 1'000 + 5 * DAY);
+    BOOST_CHECK(!OConsensus::IsMintDue(info()));
+    // A block dated before the one that found it unstable (block times may step back): not due.
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.5, 1.0, /*block_time=*/9'000, 14);
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.5, 1.0, /*block_time=*/8'000, 15);
+    BOOST_CHECK(!OConsensus::IsMintDue(info()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
