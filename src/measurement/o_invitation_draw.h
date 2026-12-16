@@ -33,9 +33,8 @@ class CIdentityUserDB;
  * time of the block, and the draw is seeded from block data. Nothing here
  * reads a clock, a counter kept in memory or a random source of the node.
  *
- * NOT CALLED BY THE NODE YET. These functions create no invitation and no
- * coin. They are the first step; creating the invitations in a block is the
- * next one.
+ * These functions create no invitation and no coin. Every block calls them
+ * to draw the invitations it carries: see o_block_invitations.h.
  */
 namespace OMeasurement {
 

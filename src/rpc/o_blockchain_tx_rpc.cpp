@@ -79,8 +79,8 @@ static UniValue CreateAndBroadcastOTransaction(
         throw JSONRPCError(RPC_WALLET_ERROR, "Wallet not found");
     }
     
-    // TODO: Implement full wallet integration
-    // For now, return transaction hex for manual broadcast
+    // What is returned has no input: it is not funded and not signed. The
+    // caller funds and signs it with the wallet, then sends it.
     
     CTransaction tx(mtx);
     
@@ -89,7 +89,7 @@ static UniValue CreateAndBroadcastOTransaction(
     result.pushKV("tx_hex", EncodeHexTx(tx));
     result.pushKV("type", txType);
     result.pushKV("status", "created");
-    result.pushKV("note", "Transaction created. Use sendrawtransaction to broadcast.");
+    result.pushKV("note", "This transaction is not funded and not signed. Fund it (fundrawtransaction), sign it (signrawtransactionwithwallet), then send it (sendrawtransaction). Its id changes when it is funded.");
     
     return result;
 }
@@ -141,15 +141,15 @@ static RPCHelpMan submituserverificationtx()
             {"birth_currency", RPCArg::Type::STR, RPCArg::Optional::NO, "Birth currency for UBI (OUSD, OEUR, OMXN) - IMMUTABLE!"},
             {"verification_data", RPCArg::Type::STR, RPCArg::Optional::NO, "JSON verification data from provider"},
             {"provider_signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Provider's signature (hex)"},
-            {"expiration", RPCArg::Type::NUM, RPCArg::Default{0}, "Expiration timestamp (0 = never)"},
+            {"expiration", RPCArg::Type::NUM, RPCArg::Default{0}, "Date the verification ends, as a Unix time. 0: one year after the time of the verification."},
             {"o_pubkey", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Public key to register, hex; it must be a key of this wallet, which signs with it (default = a new key of this wallet)"},
             {"timestamp", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "Time of the verification as the provider signed it (Unix time, number or numeric string). The provider's signature covers it, with the public key: both must be the ones the provider was given. Default = now, which no signature made beforehand can match."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
+                {RPCResult::Type::STR_HEX, "txid", "Id of the transaction as returned; it changes when the wallet funds it"},
+                {RPCResult::Type::STR_HEX, "tx_hex", "The transaction, not funded and not signed: the wallet must fund and sign it before it is sent"},
                 {RPCResult::Type::STR, "type", "Transaction type (USER_VERIFY)"},
                 {RPCResult::Type::STR, "user_key", "Composite key: provider:userid"},
                 {RPCResult::Type::STR, "birth_currency", "Birth currency"},
@@ -278,8 +278,8 @@ static RPCHelpMan submitwaterpricetx()
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
+                {RPCResult::Type::STR_HEX, "txid", "Id of the transaction as returned; it changes when the wallet funds it"},
+                {RPCResult::Type::STR_HEX, "tx_hex", "The transaction, not funded and not signed: the wallet must fund and sign it before it is sent"},
                 {RPCResult::Type::STR, "type", "Transaction type (WATER_PRICE)"},
                 {RPCResult::Type::STR, "currency", "Currency measured"},
                 {RPCResult::Type::NUM, "price", "Price paid for the container, in fiat units"},
@@ -424,8 +424,8 @@ static RPCHelpMan submitexchangeratetx()
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
+                {RPCResult::Type::STR_HEX, "txid", "Id of the transaction as returned; it changes when the wallet funds it"},
+                {RPCResult::Type::STR_HEX, "tx_hex", "The transaction, not funded and not signed: the wallet must fund and sign it before it is sent"},
                 {RPCResult::Type::STR, "type", "Transaction type (EXCHANGE_RATE)"},
                 {RPCResult::Type::STR, "from_currency", "From currency"},
                 {RPCResult::Type::STR, "to_currency", "To currency"},
@@ -543,8 +543,8 @@ static RPCHelpMan submitvalidationtx()
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR_HEX, "txid", "Transaction ID"},
-                {RPCResult::Type::STR_HEX, "tx_hex", "Transaction hex for broadcasting"},
+                {RPCResult::Type::STR_HEX, "txid", "Id of the transaction as returned; it changes when the wallet funds it"},
+                {RPCResult::Type::STR_HEX, "tx_hex", "The transaction, not funded and not signed: the wallet must fund and sign it before it is sent"},
                 {RPCResult::Type::STR, "type", "Transaction type (MEASUREMENT_VALIDATION)"},
                 {RPCResult::Type::STR_HEX, "measurement_id", "Measurement being validated"},
                 {RPCResult::Type::BOOL, "result", "Validation result"},
