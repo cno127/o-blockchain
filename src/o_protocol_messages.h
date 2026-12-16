@@ -63,27 +63,5 @@ public:
     }
 };
 
-/**
- * CGetMeasureInv: Requests measurement invitations for a specific user
- * 
- * Sent by a node to request pending measurement invitations
- * for a user they control (identified by public key).
- */
-class CGetMeasureInv
-{
-public:
-    OKey user_pubkey;     // Public key of the user requesting invites (algorithm byte + key)
-    uint64_t nonce;        // Nonce to prevent replay attacks
-
-    CGetMeasureInv() : nonce(0) {}
-    explicit CGetMeasureInv(const CPubKey& pubkey, uint64_t n = 0)
-        : user_pubkey(pubkey), nonce(n) {}
-
-    SERIALIZE_METHODS(CGetMeasureInv, obj)
-    {
-        READWRITE(obj.user_pubkey, obj.nonce);
-    }
-};
-
 #endif // BITCOIN_O_PROTOCOL_MESSAGES_H
 

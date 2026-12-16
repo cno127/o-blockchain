@@ -10,6 +10,7 @@
 
 #include <policy/policy.h>
 #include <primitives/o_transactions.h>
+#include <protocol.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <script/solver.h>
@@ -180,6 +181,20 @@ BOOST_AUTO_TEST_CASE(a_hybrid_provider_approval_does_not_fit_this_default)
     BOOST_TEST_MESSAGE("USER_VERIFY with a hybrid approval: " << u.ToScript().size());
     BOOST_CHECK_GT(u.ToScript().size(), MAX_OP_RETURN_RELAY);
     BOOST_CHECK(!RelayedByDefault(u.ToScript()));
+}
+
+// The name of a message between nodes travels in 12 bytes of the header. A
+// longer name can never arrive, and a node that tried to send one would stop
+// on an assertion. "getmeasureinv" was 13: the request it named, and the code
+// that answered it, could not run.
+BOOST_AUTO_TEST_CASE(every_message_name_fits_the_header)
+{
+    BOOST_CHECK_EQUAL(CMessageHeader::MESSAGE_TYPE_SIZE, 12U);
+    for (const std::string& name : ALL_NET_MESSAGE_TYPES) {
+        BOOST_CHECK_MESSAGE(name.size() <= CMessageHeader::MESSAGE_TYPE_SIZE,
+                            "the message name \"" << name << "\" has " << name.size() << " characters: it cannot be sent or received");
+        BOOST_CHECK(!name.empty());
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
