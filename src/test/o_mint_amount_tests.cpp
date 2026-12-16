@@ -56,7 +56,7 @@ CBlock BlockPaying(CAmount value)
 CAmount Mint(double theoretical, double measured, const CBlock& block)
 {
     OConsensus::StabilizationMining mining;
-    mining.UpdateStabilityStatus("OUSD", theoretical, measured, measured, /*height=*/100);
+    mining.UpdateStabilityStatus("OUSD", theoretical, measured, measured, /*block_time=*/0, /*height=*/100);
     return mining.CalculateCoinsForCurrency("OUSD", block, /*height=*/101);
 }
 
@@ -127,7 +127,7 @@ BOOST_AUTO_TEST_CASE(unstable_past_five_percent)
 
     const auto unstable = [](double theoretical, double measured) {
         OConsensus::StabilizationMining mining;
-        mining.UpdateStabilityStatus("OUSD", theoretical, measured, measured, /*height=*/100);
+        mining.UpdateStabilityStatus("OUSD", theoretical, measured, measured, /*block_time=*/0, /*height=*/100);
         return mining.GetStabilityStatus("OUSD")->IsUnstable();
     };
     BOOST_CHECK(!unstable(1.50, 1.50));

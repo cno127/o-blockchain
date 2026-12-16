@@ -40,12 +40,15 @@ struct CurrencyStabilityInfo {
     int64_t unstable_since_height;   // Block height when became unstable (0 if stable)
     int64_t last_check_height;       // Last block height checked
     int64_t measurement_count;       // Number of measurements used
+    int64_t unstable_since_time;     // Time of the block that found it unstable (0 if stable)
+    int64_t last_check_time;         // Time of the last block that checked it
     
     CurrencyStabilityInfo()
         : currency_code(), expected_water_price(1.0), observed_water_price(0.0),
           observed_exchange_rate(0.0), stability_ratio(0.0), 
           status(StabilityStatus::UNKNOWN), unstable_since_height(0),
-          last_check_height(0), measurement_count(0) {}
+          last_check_height(0), measurement_count(0),
+          unstable_since_time(0), last_check_time(0) {}
     
     SERIALIZE_METHODS(CurrencyStabilityInfo, obj) {
         // The four values are floating point (issue #6). Each is stored as its
@@ -57,7 +60,8 @@ struct CurrencyStabilityInfo {
         SER_WRITE(obj, rate = EncodeDouble(obj.observed_exchange_rate));
         SER_WRITE(obj, ratio = EncodeDouble(obj.stability_ratio));
         READWRITE(obj.currency_code, expected, observed, rate, ratio, status_val,
-                  obj.unstable_since_height, obj.last_check_height, obj.measurement_count);
+                  obj.unstable_since_height, obj.last_check_height, obj.measurement_count,
+                  obj.unstable_since_time, obj.last_check_time);
         SER_READ(obj, obj.expected_water_price = DecodeDouble(expected));
         SER_READ(obj, obj.observed_water_price = DecodeDouble(observed));
         SER_READ(obj, obj.observed_exchange_rate = DecodeDouble(rate));
@@ -73,12 +77,26 @@ struct CurrencyStabilityInfo {
 /** Stabilization Mining Configuration */
 namespace StabilizationConfig {
     // STABILITY_THRESHOLD (5%) is in consensus/o_stability.h
-    static constexpr int UNSTABLE_TIME_RANGE = 144;            // ~1 day in blocks to confirm instability
+    // How long a currency must have been unstable before it is minted: 24
+    // hours, counted by the time of the blocks (decided 15 December 2026).
+    // It was 144 blocks, whatever time they took.
+    static constexpr int64_t UNSTABLE_SECONDS = 24 * 60 * 60;
     static constexpr int INACTIVE_TIME_RANGE = 144 * 30;       // ~30 days without exchange rates
     static constexpr int MIN_EXCHANGE_REPORTS = 10;            // Minimum exchange rate reports per day
     // No minimum and no maximum per recipient: the mint pays the formula (12 December 2026).
     static constexpr int MIN_MEASUREMENTS_REQUIRED = 10;       // Minimum measurements for stability check
     // Note: No MAX_RECIPIENTS_PER_BLOCK - recipients determined by economic need
+}
+
+/** Whether a mint is due for a currency: it is unstable, and the last block
+ *  that checked it is dated at least UNSTABLE_SECONDS after the block that
+ *  found it unstable. Both times are block times kept in the record, so every
+ *  node answers the same from the state the block before left. Time during
+ *  which no block could check the currency (not enough measurements) does not
+ *  count. */
+inline bool IsMintDue(const CurrencyStabilityInfo& info)
+{
+    return info.IsUnstable() && info.last_check_time - info.unstable_since_time >= StabilizationConfig::UNSTABLE_SECONDS;
 }
 
 /** Stabilization Transaction Record */
@@ -116,6 +134,7 @@ public:
                                double expected_price,
                                double observed_price,
                                double exchange_rate,
+                               int64_t block_time,
                                int height);
     
     /** Get stability status for a currency */
@@ -238,7 +257,7 @@ public:
     StabilizationStats GetStatistics() const;
     
     /** Re-evaluate all currency stability statuses */
-    void ReEvaluateAllCurrencies(int height);
+    void ReEvaluateAllCurrencies(int height, int64_t block_time);
     
     /** Prune old stability data */
     void PruneOldData(int cutoff_height);
@@ -270,7 +289,7 @@ private:
     /** Store the currency's state as it is in memory (issue #5). */
     bool StoreStabilityStatus(const std::string& currency) const;
     double CalculateStabilityRatio(double expected, double observed) const;
-    bool MeetsInstabilityThreshold(const CurrencyStabilityInfo& info, int height) const;
+    bool MeetsInstabilityThreshold(const CurrencyStabilityInfo& info) const;
     std::vector<CPubKey> RandomSample(const std::vector<CPubKey>& users, int count, const uint256& seed) const;
     
     /** Integration with measurement system */

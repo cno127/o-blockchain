@@ -30,6 +30,9 @@ static RPCHelpMan getstabilitystatus()
                 {RPCResult::Type::STR, "status", "Status: STABLE, UNSTABLE, INACTIVE, or UNKNOWN"},
                 {RPCResult::Type::NUM, "unstable_since_height", "Block height when became unstable (0 if stable)"},
                 {RPCResult::Type::NUM, "last_check_height", "Last block height checked"},
+                {RPCResult::Type::NUM, "unstable_since_time", "Time of the block that found it unstable (0 if stable)"},
+                {RPCResult::Type::NUM, "last_check_time", "Time of the last block that checked it"},
+                {RPCResult::Type::BOOL, "mint_due", "Whether it has been unstable for 24 hours of block time"},
                 {RPCResult::Type::NUM, "measurement_count", "Number of measurements used"},
             }
         },
@@ -64,6 +67,9 @@ static RPCHelpMan getstabilitystatus()
             result.pushKV("status", status_str);
             result.pushKV("unstable_since_height", status->unstable_since_height);
             result.pushKV("last_check_height", status->last_check_height);
+            result.pushKV("unstable_since_time", status->unstable_since_time);
+            result.pushKV("last_check_time", status->last_check_time);
+            result.pushKV("mint_due", OConsensus::IsMintDue(*status));
             result.pushKV("measurement_count", status->measurement_count);
             
             return result;
@@ -85,6 +91,7 @@ static RPCHelpMan getunstablecurrencies()
                     {RPCResult::Type::STR, "currency", "Currency code"},
                     {RPCResult::Type::NUM, "stability_ratio", "Deviation ratio"},
                     {RPCResult::Type::NUM, "unstable_since_height", "Block height when became unstable"},
+                    {RPCResult::Type::NUM, "unstable_since_time", "Time of the block that found it unstable"},
                     {RPCResult::Type::NUM, "blocks_unstable", "Number of blocks unstable"},
                 }},
             }
@@ -106,6 +113,7 @@ static RPCHelpMan getunstablecurrencies()
                     curr.pushKV("currency", currency);
                     curr.pushKV("stability_ratio", status->stability_ratio);
                     curr.pushKV("unstable_since_height", status->unstable_since_height);
+                    curr.pushKV("unstable_since_time", status->unstable_since_time);
                     // Note: Would need current height from context for blocks_unstable
                     curr.pushKV("blocks_unstable", 0); // TODO: Calculate from current height
                     result.push_back(curr);

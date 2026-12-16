@@ -106,10 +106,11 @@ struct OCoinbaseMintSetup : public RegTestingSetup {
     //! OUSD stable; the given currency 50% away from its reference for longer than the waiting period.
     static void MakeDue(const std::string& currency)
     {
-        g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, 0);
-        g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.5, 1.0, -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+        g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, /*block_time=*/0, 0);
+        g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.5, 1.0, /*block_time=*/1, 0);
+        g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.5, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
     }
-    static void MakeStable(const std::string& currency, int height) { g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0, 1.0, height); }
+    static void MakeStable(const std::string& currency, int height) { g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0, 1.0, /*block_time=*/0, height); }
 
     int Height() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveHeight()); }
     CAmount Subsidy(int height) const { return GetBlockSubsidy(height, Params().GetConsensus()); }
@@ -548,8 +549,9 @@ constexpr CAmount BLOCK_MINT_CEILING{9'000'000'000'000'000'000};
 //! OUSD stable; the given currency away from its reference by `gap` (1.0 = 100%), for longer than the waiting period.
 void MakeDueWithGap(const std::string& currency, double gap)
 {
-    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, 0);
-    g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0 + gap, 1.0, -2 * OConsensus::StabilizationConfig::UNSTABLE_TIME_RANGE);
+    g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.0, 1.0, /*block_time=*/0, 0);
+    g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0 + gap, 1.0, /*block_time=*/1, 0);
+    g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0 + gap, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
 }
 
 //! The payments of a mint added up per recipient, in order of first appearance.

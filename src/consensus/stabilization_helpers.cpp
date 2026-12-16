@@ -32,7 +32,7 @@ bool StabilizationMining::IsCurrencyStable(const std::string& currency) const {
 
 void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
                                                 double expected_price, double observed_price,
-                                                double exchange_rate, int height) {
+                                                double exchange_rate, int64_t block_time, int height) {
     // Issue #5: note the earlier value in the journal of the block being
     // connected (nothing is noted outside a block), then change, then store.
     OJournalCurrencyStatus(currency);
@@ -42,11 +42,13 @@ void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
     info.observed_water_price = observed_price;
     info.observed_exchange_rate = exchange_rate;
     info.last_check_height = height;
+    info.last_check_time = block_time;
     info.stability_ratio = CalculateStabilityRatio(expected_price, observed_price);
     
     if (info.stability_ratio > StabilizationConfig::STABILITY_THRESHOLD) {
         if (info.status != StabilityStatus::UNSTABLE) {
             info.unstable_since_height = height;
+            info.unstable_since_time = block_time;
             info.status = StabilityStatus::UNSTABLE;
             LogPrintf("O Stabilization: Currency %s became UNSTABLE (deviation: %.2f%%)\n",
                      currency, info.stability_ratio * 100);
@@ -57,6 +59,7 @@ void StabilizationMining::UpdateStabilityStatus(const std::string& currency,
         }
         info.status = StabilityStatus::STABLE;
         info.unstable_since_height = 0;
+        info.unstable_since_time = 0;
     }
     StoreStabilityStatus(currency);
 }
@@ -145,7 +148,7 @@ CAmount StabilizationMining::CalculateStabilizationCoins(const CBlock& block, in
     CAmount total_coins = 0;
     for (const auto& currency : GetUnstableCurrencies()) {
         auto info = GetStabilityStatus(currency);
-        if (info.has_value() && MeetsInstabilityThreshold(info.value(), height)) {
+        if (info.has_value() && MeetsInstabilityThreshold(info.value())) {
             const CAmount coins{CalculateCoinsForCurrency(currency, block, height)};
             total_coins = coins > MAX_BLOCK_MINT - total_coins ? MAX_BLOCK_MINT : total_coins + coins;
         }
@@ -305,7 +308,7 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
     int minting_currencies = 0;
     for (const auto& currency : GetUnstableCurrencies()) {
         auto info = GetStabilityStatus(currency);
-        if (!info.has_value() || !MeetsInstabilityThreshold(info.value(), height)) continue;
+        if (!info.has_value() || !MeetsInstabilityThreshold(info.value())) continue;
         if (CalculateCoinsForCurrency(currency, block, height) == 0) continue;
         ++minting_currencies;
     }
@@ -315,7 +318,7 @@ std::vector<CTransaction> StabilizationMining::CreateStabilizationTransactions(
     for (const auto& currency : GetUnstableCurrencies()) {
         if (static_cast<int>(stab_txs.size()) >= MINT_GROUPS_PER_BLOCK) break;
         auto info = GetStabilityStatus(currency);
-        if (!info.has_value() || !MeetsInstabilityThreshold(info.value(), height)) continue;
+        if (!info.has_value() || !MeetsInstabilityThreshold(info.value())) continue;
         
         CAmount currency_coins = CalculateCoinsForCurrency(currency, block, height);
         if (currency_coins == 0) continue;
@@ -484,12 +487,12 @@ StabilizationMining::StabilizationStats StabilizationMining::GetStatistics() con
     return stats;
 }
 
-void StabilizationMining::ReEvaluateAllCurrencies(int height) {
+void StabilizationMining::ReEvaluateAllCurrencies(int height, int64_t block_time) {
     for (auto& [currency, info] : m_currency_status) {
         double avg_water_price = GetAverageWaterPrice(currency, 30);
         double avg_exchange_rate = GetAverageExchangeRate(currency, "O", 7);
         if (avg_water_price > 0 && avg_exchange_rate > 0) {
-            UpdateStabilityStatus(currency, 1.0, avg_water_price, avg_exchange_rate, height);
+            UpdateStabilityStatus(currency, 1.0, avg_water_price, avg_exchange_rate, block_time, height);
         }
     }
 }
@@ -509,8 +512,8 @@ double StabilizationMining::CalculateStabilityRatio(double expected, double obse
     return (expected == 0) ? 0.0 : std::abs(expected - observed) / expected;
 }
 
-bool StabilizationMining::MeetsInstabilityThreshold(const CurrencyStabilityInfo& info, int height) const {
-    return info.IsUnstable() && (height - info.unstable_since_height) >= StabilizationConfig::UNSTABLE_TIME_RANGE;
+bool StabilizationMining::MeetsInstabilityThreshold(const CurrencyStabilityInfo& info) const {
+    return IsMintDue(info);
 }
 
 std::vector<CPubKey> StabilizationMining::RandomSample(const std::vector<CPubKey>& users, int count, const uint256& seed) const {
@@ -551,10 +554,7 @@ double StabilizationMining::GetAverageExchangeRate(const std::string& from, cons
 bool ShouldTriggerStabilization(const CBlock& block, int height) {
     for (const auto& currency : g_stabilization_mining.GetUnstableCurrencies()) {
         auto info = g_stabilization_mining.GetStabilityStatus(currency);
-        if (info.has_value() && 
-            (height - info->unstable_since_height) >= StabilizationConfig::UNSTABLE_TIME_RANGE) {
-            return true;
-        }
+        if (info.has_value() && IsMintDue(*info)) return true;
     }
     return false;
 }
