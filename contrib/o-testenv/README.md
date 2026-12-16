@@ -93,6 +93,9 @@ To know:
 - A verification is larger than what a node relays by default (its approval is a 2,490-byte
   signature). Start the nodes of the test network with `-datacarriersize=4000`, or hand the
   transaction to a node that mines. In a block it is valid either way.
+- Nobody is invited to measure in a currency until 10 people born in it are verified: the
+  minimum pool of a test network (100 on the main network). On a local regression network
+  the minimum is 1, and `-ominmeasurerpool=<n>` sets another.
 - The measurement commands (`submitwaterpricetx`, `submitexchangeratetx`, `submitvalidationtx`)
   take the public key to sign with as their last argument. It must be the key the user is
   verified with; without it they sign with a new key and the measurement is refused.

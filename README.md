@@ -116,9 +116,11 @@ The first two keep the measurement loop from running; start there.
 
 - **Nobody is paid for measuring**
   ([#16](https://github.com/cno127/o-blockchain/issues/16)). The rules are
-  decided (random draw from the eligible users, payment once validated, one
-  "no" discards). Coded: every block carries the invitations it draws from
-  the eligible users, on the miner's reward transaction, and a block that
+  decided (random draw from the eligible users, payment once validated by
+  two invited validators, a third when they disagree). Coded: every block
+  carries the invitations it draws from the eligible users, on the miner's
+  reward transaction, for a currency that has enough of them (100 on the main
+  network, 10 on the test networks), and a block that
   carries others is refused; nobody else invites (an invitation sent by an
   ordinary transaction is not accepted, and no command builds one); an
   invitation serves once and is answered within 24 hours online or 72 hours
@@ -128,7 +130,8 @@ The first two keep the measurement loop from running; start there.
 - **A measurement counts without being validated**
   ([#19](https://github.com/cno127/o-blockchain/issues/19)): it is stored
   as validated at once and a validator's yes or no is never read. Its
-  signature is checked: it must be the invited user's.
+  signature is checked: it must be the invited user's. The validation rule
+  is decided and not coded.
 - **The volume a mint is sized with is a placeholder**, the same for every
   currency: every amount on Layer 1 is still a single-currency amount, the
   multi-currency output type exists and is not used
