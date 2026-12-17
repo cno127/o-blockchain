@@ -253,6 +253,17 @@ bool CIdentityUserDB::LinkAddresses(const std::string& provider_address, const s
     LOCK(m_db_mutex);
     
     CDBBatch batch(*m_db);
+
+    // A user has one key. The link of the key the user had before is removed
+    // (unless that key belongs to someone else by now): left there, the old
+    // key went on being read as this user's.
+    std::string previous_key;
+    if (m_db->Read(std::make_pair(DB_BRIGHTID_TO_O, provider_address), previous_key) && previous_key != o_address) {
+        std::string owner;
+        if (m_db->Read(std::make_pair(DB_O_TO_BRIGHTID, previous_key), owner) && owner == provider_address) {
+            batch.Erase(std::make_pair(DB_O_TO_BRIGHTID, previous_key));
+        }
+    }
     
     // Store both directions for fast lookup
     batch.Write(std::make_pair(DB_BRIGHTID_TO_O, provider_address), o_address);
@@ -279,7 +290,11 @@ bool CIdentityUserDB::UnlinkAddresses(const std::string& provider_address)
     
     CDBBatch batch(*m_db);
     batch.Erase(std::make_pair(DB_BRIGHTID_TO_O, provider_address));
-    batch.Erase(std::make_pair(DB_O_TO_BRIGHTID, o_addr.value()));
+    // The link of the key is removed only when it is this user's.
+    std::string owner;
+    if (m_db->Read(std::make_pair(DB_O_TO_BRIGHTID, o_addr.value()), owner) && owner == provider_address) {
+        batch.Erase(std::make_pair(DB_O_TO_BRIGHTID, o_addr.value()));
+    }
     
     bool success = Commit(batch);
     

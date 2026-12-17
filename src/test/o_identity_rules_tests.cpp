@@ -34,6 +34,7 @@
 #include <primitives/o_transactions.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
+#include <streams.h>
 #include <test/o_identity_rules_vectors.h>
 #include <test/o_test_identity_provider_vectors.h>
 #include <test/util/setup_common.h>
@@ -325,6 +326,36 @@ BOOST_AUTO_TEST_CASE(a_change_of_key_leaves_with_its_block)
     BOOST_CHECK(Counts(0x71, B0 + 30 * DAY));
     BOOST_CHECK(!Counts(0x72, B0 + 30 * DAY));
     BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == before);
+}
+
+// The record keeps the time of the block that set the key: the 30 days are
+// counted from it. A renewal with the same key does not move it.
+BOOST_AUTO_TEST_CASE(the_record_keeps_when_the_key_was_set)
+{
+    BOOST_CHECK_EQUAL(OConsensus::KEY_CHANGE_SECONDS, 30 * DAY);
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, B0);
+    BOOST_REQUIRE(Apply(O_IDV_RENEWAL, B0 + 20 * DAY));
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, B0);
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, B0 + 31 * DAY));
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, B0 + 31 * DAY);
+    // Written and read back.
+    DataStream ss{};
+    ss << Record(ALICE);
+    VerifiedUser read;
+    ss >> read;
+    BOOST_CHECK_EQUAL(read.key_set_time, B0 + 31 * DAY);
+    BOOST_CHECK_EQUAL(read.context_id, "FRA:OEUR");
+    // A block dated before the one that set the key (block times may step back a little): no change of key.
+    BOOST_CHECK(!Apply(O_IDV_THIRD_KEY, B0 + 31 * DAY - 100));
+    // A key the identity has left does not count, even if a link to it were left behind.
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("someone-else", Hex(0x71)));
+    BOOST_CHECK(!Counts(0x71, B0 + 32 * DAY));
+    // Unlinking a user removes the link of its key only when the key is that user's.
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("a", Hex(0x76)));
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("b", Hex(0x76))); // by hand: the key now reads as b's
+    BOOST_REQUIRE(OConsensus::g_brightid_db->UnlinkAddresses("a"));
+    BOOST_CHECK_EQUAL(OwnerOf(0x76), "b");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
