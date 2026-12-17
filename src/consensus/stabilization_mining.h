@@ -26,7 +26,7 @@ enum class StabilityStatus : uint8_t {
     STABLE = 0,
     UNSTABLE = 1,
     INACTIVE = 2,
-    UNKNOWN = 3
+    UNKNOWN = 3   //!< Neither: the average cannot be calculated (too few new measurements), or was never
 };
 
 /** Currency Stability Information */
@@ -82,18 +82,25 @@ namespace StabilizationConfig {
     // It was 144 blocks, whatever time they took.
     static constexpr int64_t UNSTABLE_SECONDS = 24 * 60 * 60;
     static constexpr int INACTIVE_TIME_RANGE = 144 * 30;       // ~30 days without exchange rates
-    static constexpr int MIN_EXCHANGE_REPORTS = 10;            // Minimum exchange rate reports per day
+    // An average is calculated again only with enough NEW values: this many
+    // water prices and this many exchange rates dated in the
+    // NEW_MEASUREMENTS_SECONDS that end at the block (decided 16 December
+    // 2026). An average over very few values, or over no new one, means
+    // nothing. Otherwise the currency is neither stable nor unstable: nothing
+    // is created for it, and its users receive nothing.
+    static constexpr int MIN_NEW_MEASUREMENTS = 10;
+    static constexpr int64_t NEW_MEASUREMENTS_SECONDS = 24 * 60 * 60;
     // No minimum and no maximum per recipient: the mint pays the formula (12 December 2026).
-    static constexpr int MIN_MEASUREMENTS_REQUIRED = 10;       // Minimum measurements for stability check
     // Note: No MAX_RECIPIENTS_PER_BLOCK - recipients determined by economic need
 }
 
 /** Whether a mint is due for a currency: it is unstable, and the last block
  *  that checked it is dated at least UNSTABLE_SECONDS after the block that
  *  found it unstable. Both times are block times kept in the record, so every
- *  node answers the same from the state the block before left. Time during
- *  which no block could check the currency (not enough measurements) does not
- *  count. */
+ *  node answers the same from the state the block before left. A block that
+ *  cannot calculate the average of the currency (too few new measurements)
+ *  marks it as neither stable nor unstable, so the wait starts again when the
+ *  average comes back. */
 inline bool IsMintDue(const CurrencyStabilityInfo& info)
 {
     return info.IsUnstable() && info.last_check_time - info.unstable_since_time >= StabilizationConfig::UNSTABLE_SECONDS;
@@ -167,6 +174,13 @@ public:
     
     /** Mark currency as inactive */
     void MarkCurrencyInactive(const std::string& currency, int height);
+
+    /** The average of the currency cannot be calculated at this block: too few
+     *  new measurements. A currency that was stable or unstable becomes
+     *  neither (UNKNOWN): it is not minted, and its users are not among the
+     *  recipients of a mint. The record keeps the last calculated values.
+     *  Nothing is written for a currency already marked, or never judged. */
+    void MarkAverageNotCalculated(const std::string& currency);
     
     // ===== Stabilization Coin Creation =====
     

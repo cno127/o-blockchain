@@ -733,14 +733,36 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
     int stability_updates = 0;
     // What is to change is worked out first and applied at the end, so that
     // the journal of the block is stored once for all of it, not once per currency.
-    struct StatusChange { std::string currency; double expected; double observed; double rate; int height; };
+    struct StatusChange { std::string currency; double expected; double observed; double rate; int height; bool calculated{true}; };
     std::vector<StatusChange> changes;
     const auto queue_status{[&changes](const std::string& c, double expected, double observed, double rate, int at) {
         changes.push_back({c, expected, observed, rate, at});
     }};
     
+    // A currency that was judged and whose average cannot be calculated at this block.
+    const auto queue_not_calculated{[&changes](const std::string& c) {
+        const auto info{OConsensus::g_stabilization_mining.GetStabilityStatus(c)};
+        if (info.has_value() && (info->IsStable() || info->IsUnstable())) changes.push_back({c, 0.0, 0.0, 0.0, 0, /*calculated=*/false});
+    }};
+    //! Whether enough of the measurements counted are new (dated in the last 24 hours, both ends included).
+    const auto enough_new{[](size_t count) { return count >= static_cast<size_t>(OConsensus::StabilizationConfig::MIN_NEW_MEASUREMENTS); }};
+    const int64_t new_from{block_time - OConsensus::StabilizationConfig::NEW_MEASUREMENTS_SECONDS};
+
     // Check stability for each currency
     for (const auto& currency : currencies) {
+        const std::string o_code{"O" + currency};
+        const bool has_o_currency{IsOCurrency(o_code)};
+        const bool o_only{g_currency_lifecycle_manager.IsOOnlyCurrency(currency)};
+        // An average is calculated again only with enough NEW values (decided
+        // 16 December 2026). The counts are read from the index: no record is
+        // read for a currency that is not calculated.
+        const bool new_water{g_measurement_db && enough_new(g_measurement_db->CountWaterPricesInRange(currency, new_from, block_time))};
+        const bool new_rates{has_o_currency && g_measurement_db &&
+                             enough_new(g_measurement_db->CountExchangeRatesInRange(o_code, GetCorrespondingFiatCurrency(o_code), new_from, block_time))};
+        if (has_o_currency && !(new_water && new_rates)) queue_not_calculated(o_code);
+        if (o_only && !new_water) queue_not_calculated(currency);
+        if (!new_water) continue;
+
         // Get current water price average
         auto water_price_avg = GetAverageWaterPriceWithConfidenceAt(currency, 7, block_time);
         if (!water_price_avg.has_value() || !water_price_avg->is_statistically_significant) {
@@ -752,7 +774,7 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
         
         // For O currencies, also check exchange rate stability
         std::string o_currency = "O" + currency;
-        if (IsOCurrency(o_currency)) {
+        if (has_o_currency && new_rates) {
             std::string fiat_currency = GetCorrespondingFiatCurrency(o_currency);
             auto exchange_rate_avg = GetAverageExchangeRateWithConfidenceAt(o_currency, fiat_currency, 7, block_time);
             
@@ -802,6 +824,10 @@ void MeasurementSystem::RecalculateCurrencyStabilityAt(int height, int64_t block
     for (const auto& change : changes) OConsensus::OJournalCurrencyStatus(change.currency);
     OConsensus::OJournalStoreNoted();
     for (const auto& change : changes) {
+        if (!change.calculated) {
+            OConsensus::g_stabilization_mining.MarkAverageNotCalculated(change.currency);
+            continue;
+        }
         OConsensus::g_stabilization_mining.UpdateStabilityStatus(change.currency, change.expected, change.observed, change.rate, block_time, change.height);
     }
 

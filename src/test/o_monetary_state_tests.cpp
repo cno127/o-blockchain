@@ -92,11 +92,11 @@ struct OMonetaryStateSetup : public RegTestingSetup {
         return out;
     }
 
-    //! Five water prices in USD (stored scale: millionths) and five OUSD -> USD
+    //! Ten water prices in USD (stored scale: millionths) and ten OUSD -> USD
     //! rates (plain numbers), all dated `when`.
     void AddMeasurements(int64_t water_price, double rate, int64_t when)
     {
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 10; ++i) {
             OMeasurement::WaterPriceMeasurement w;
             w.measurement_id = uint256{m_next_id++};
             w.currency_code = "USD";
@@ -139,11 +139,11 @@ struct OMonetaryStateSetup : public RegTestingSetup {
         }
     }
 
-    //! Five water prices and five OUSD -> USD rates as transactions carry them
+    //! Ten water prices and ten OUSD -> USD rates as transactions carry them
     //! (both in millionths), turned into records the way block processing does.
     void AddFromTransactions(int64_t price_carried, int64_t rate_carried, int64_t when)
     {
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < 10; ++i) {
             OTransactions::CWaterPriceMeasurementData w;
             w.currency_code = "USD";
             w.price = price_carried;
@@ -434,18 +434,18 @@ BOOST_AUTO_TEST_CASE(statistics_count_what_is_stored)
     BOOST_CHECK_EQUAL(stats["total_invites"], 0);
     BOOST_CHECK_EQUAL(stats["measurements_received"], 0);
 
-    AddFromTransactions(1'500'000, 1'500'000, TipTime() - 10); // five water prices, five rates
+    AddFromTransactions(1'500'000, 1'500'000, TipTime() - 10); // ten water prices, ten rates
     OMeasurement::MeasurementInvite invite;
     invite.invite_id = uint256{m_next_id++};
     invite.expires_at = TipTime() + 3600;
     BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
 
     stats = g_measurement_system.GetMeasurementStatistics();
-    BOOST_CHECK_EQUAL(stats["total_water_prices"], 5);
-    BOOST_CHECK_EQUAL(stats["total_exchange_rates"], 5);
+    BOOST_CHECK_EQUAL(stats["total_water_prices"], 10);
+    BOOST_CHECK_EQUAL(stats["total_exchange_rates"], 10);
     BOOST_CHECK_EQUAL(stats["total_invites"], 1);
-    BOOST_CHECK_EQUAL(stats["measurements_received"], 10);
-    BOOST_CHECK_EQUAL(g_measurement_system.GetTotalMeasurementCount(), 10U);
+    BOOST_CHECK_EQUAL(stats["measurements_received"], 20);
+    BOOST_CHECK_EQUAL(g_measurement_system.GetTotalMeasurementCount(), 20U);
 }
 
 // 1 O is the price of ONE LITER of water. Water is sold in containers that are
@@ -507,7 +507,7 @@ BOOST_AUTO_TEST_CASE(the_average_is_per_liter_whatever_the_container)
 BOOST_AUTO_TEST_CASE(the_statuses_a_block_changes_are_noted_in_its_journal_together)
 {
     AddMeasurements(1'500'000, 1.5, TipTime() - 10); // dollars
-    for (int i = 0; i < 5; ++i) {                    // euros
+    for (int i = 0; i < 10; ++i) {                   // euros
         OMeasurement::WaterPriceMeasurement w;
         w.measurement_id = uint256{m_next_id++};
         w.currency_code = "EUR";
@@ -555,7 +555,9 @@ BOOST_AUTO_TEST_CASE(the_wait_before_a_mint_is_24_hours_of_block_time)
     BOOST_REQUIRE(found->IsUnstable());
     BOOST_CHECK(!due());
 
-    // One second short of 24 hours: not yet.
+    // One second short of 24 hours: not yet. (New values have come meanwhile:
+    // without them the average could not be calculated.)
+    AddMeasurements(1'500'000, 3.0, start + 100);
     mine_at(start + DAY - 1);
     BOOST_CHECK(!due());
     // 24 hours, three blocks after the first: the next block mints.
@@ -579,45 +581,9 @@ BOOST_AUTO_TEST_CASE(many_blocks_in_little_time_do_not_bring_a_mint)
     BOOST_CHECK_EQUAL(Height(), 154);
     BOOST_CHECK_MESSAGE(!due(), "150 blocks in 150 seconds, and a mint is due");
     // The same chain, 24 hours after the first block: due.
+    AddMeasurements(1'500'000, 3.0, start + 200);
     mine_at(start + DAY);
     BOOST_CHECK_MESSAGE(due(), "unstable for 24 hours of block time, and no mint is due");
-}
-
-// The wait runs while blocks check the currency, and starts again when the
-// currency has been stable in between.
-BOOST_AUTO_TEST_CASE(the_wait_counts_checked_time_and_starts_again)
-{
-    const int64_t DAY{24 * 60 * 60};
-    const auto due{[&] { return OConsensus::ShouldTriggerStabilization(*NewBlock(), Height() + 1); }};
-    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
-    const int64_t start{TipTime() + 60};
-
-    AddMeasurements(1'500'000, 3.0, start - 10);
-    mine_at(start);
-    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
-
-    // Eight days on, its measurements are older than the 7 days of the average:
-    // the block cannot check the currency. Time without a check does not count.
-    const int64_t later{start + 8 * DAY};
-    mine_at(later);
-    BOOST_CHECK(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
-    BOOST_CHECK(!due());
-
-    // New measurements on target: stable.
-    AddMeasurements(1'500'000, 1.5, later + 10);
-    mine_at(later + 20);
-    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsStable());
-    BOOST_CHECK(!due());
-
-    // Off target again (the average rate goes to 2.25): the wait starts from this block.
-    AddMeasurements(1'500'000, 3.0, later + 30);
-    mine_at(later + 40);
-    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsUnstable());
-    BOOST_CHECK(!due());
-    mine_at(later + 40 + DAY - 1);
-    BOOST_CHECK(!due());
-    mine_at(later + 40 + DAY);
-    BOOST_CHECK_MESSAGE(due(), "unstable again for 24 hours of block time, and no mint is due");
 }
 
 // The record of a currency keeps the time of the block that found it unstable

@@ -27,7 +27,7 @@ static RPCHelpMan getstabilitystatus()
                 {RPCResult::Type::NUM, "observed_water_price", "Observed water price from measurements"},
                 {RPCResult::Type::NUM, "observed_exchange_rate", "Exchange rate with O coin"},
                 {RPCResult::Type::NUM, "stability_ratio", "Deviation ratio (0.0 = perfect, >0.1 = unstable)"},
-                {RPCResult::Type::STR, "status", "Status: STABLE, UNSTABLE, INACTIVE, or UNKNOWN"},
+                {RPCResult::Type::STR, "status", "Status: STABLE, UNSTABLE, INACTIVE, or UNKNOWN (the average cannot be calculated: fewer than 10 new water prices or 10 new exchange rates in the last 24 hours)"},
                 {RPCResult::Type::NUM, "unstable_since_height", "Block height when became unstable (0 if stable)"},
                 {RPCResult::Type::NUM, "last_check_height", "Last block height checked"},
                 {RPCResult::Type::NUM, "unstable_since_time", "Time of the block that found it unstable (0 if stable)"},
