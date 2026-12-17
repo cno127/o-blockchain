@@ -243,6 +243,11 @@ bool ValidateWaterPriceProof(
  */
 bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time);
 
+/** The key of an identity is changed at most once in this time, counted by
+ *  the time of the blocks from the block that set the key, the first
+ *  verification included (decided 17 December 2026). */
+inline constexpr int64_t KEY_CHANGE_SECONDS{30 * 24 * 60 * 60};
+
 /** Does this user's verification still run at the time of the block? Its last
  *  second is `expiration_timestamp` itself. */
 inline bool VerificationRunsAt(const VerifiedUser& user, int64_t block_time)

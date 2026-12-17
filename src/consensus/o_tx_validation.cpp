@@ -197,14 +197,43 @@ bool ProcessUserVerification(
     // Create unique user key: provider + user_id
     std::string user_key = data.identity_provider + ":" + data.user_id;
     
-    // Check if already verified (prevent duplicates)
+    // The rules of an identity (decided 13, 15 and 17 December 2026).
+    const std::string o_address = HexStr(data.o_pubkey.GetPubKey());
+    int64_t key_set_time = block_time;
     if (g_brightid_db) {
-        auto existing = g_brightid_db->ReadUser(user_key);
-        // A verification that has run out by the time of the block can be renewed.
-        if (existing.has_value() && existing->IsVerified() && VerificationRunsAt(*existing, block_time)) {
-            LogPrintf("O Validation: User %s already verified, skipping\n",
-                     user_key.c_str());
-            return true;  // Not an error, just redundant
+        // A key belongs to one identity.
+        const auto owner = g_brightid_db->GetBrightIDAddress(o_address);
+        if (owner.has_value() && *owner != user_key) {
+            LogPrintf("O Validation: the key named by %s belongs to another identity, not accepted\n", user_key.c_str());
+            return false;
+        }
+        const auto existing = g_brightid_db->ReadUser(user_key);
+        if (existing.has_value()) {
+            // The country and the birth currency of an identity are for life.
+            if (existing->context_id != data.country_code + ":" + data.birth_currency) {
+                LogPrintf("O Validation: %s is %s, a verification that gives %s:%s is not accepted\n", user_key.c_str(),
+                          existing->context_id.c_str(), data.country_code.c_str(), data.birth_currency.c_str());
+                return false;
+            }
+            // Only a verification the provider dated later than the one stored.
+            // Verifications are public: an earlier one sent again would bring
+            // back an old key, or an old date of expiration.
+            if (data.timestamp <= existing->verification_timestamp) {
+                LogPrintf("O Validation: %s has a verification dated %d, one dated %d is not accepted\n", user_key.c_str(),
+                          existing->verification_timestamp, data.timestamp);
+                return false;
+            }
+            // A renewal, accepted while the verification runs or after it has
+            // run out. With another key it is a change of key: the provider
+            // links the new one, at most once in KEY_CHANGE_SECONDS.
+            const auto current_key = g_brightid_db->GetOAddress(user_key);
+            if (current_key.has_value() && *current_key == o_address) {
+                key_set_time = existing->key_set_time;
+            } else if (current_key.has_value() && block_time - existing->key_set_time < KEY_CHANGE_SECONDS) {
+                LogPrintf("O Validation: the key of %s was set at %d, it cannot change before %d\n", user_key.c_str(),
+                          existing->key_set_time, existing->key_set_time + KEY_CHANGE_SECONDS);
+                return false;
+            }
         }
     }
     
@@ -219,6 +248,7 @@ bool ProcessUserVerification(
     user.method = BrightIDVerificationMethod::SOCIAL_GRAPH;  // Generic, provider-specific in verification_data
     user.trust_score = 1.0;  // Can be parsed from verification_data if needed
     user.is_active = true;
+    user.key_set_time = key_set_time;
     
     // Store in database
     if (g_brightid_db) {
@@ -228,8 +258,7 @@ bool ProcessUserVerification(
             return false;
         }
         
-        // Link addresses (user_key <-> o_pubkey)
-        std::string o_address = HexStr(data.o_pubkey.GetPubKey());
+        // Link addresses (user_key <-> o_pubkey). The link of an earlier key is removed.
         if (!g_brightid_db->LinkAddresses(user_key, o_address)) {
             LogPrintf("O Validation: Failed to link addresses\n");
             return false;
@@ -593,6 +622,12 @@ bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time) {
     auto brightid_addr = g_brightid_db->GetBrightIDAddress(pubkey_str);
     
     if (!brightid_addr.has_value()) {
+        return false;
+    }
+    
+    // The key must be the one the user is linked to now: a key the user has left does not count.
+    const auto linked_key = g_brightid_db->GetOAddress(brightid_addr.value());
+    if (!linked_key.has_value() || *linked_key != pubkey_str) {
         return false;
     }
     
