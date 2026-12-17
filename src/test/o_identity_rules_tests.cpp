@@ -356,6 +356,13 @@ BOOST_AUTO_TEST_CASE(the_record_keeps_when_the_key_was_set)
     BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("b", Hex(0x76))); // by hand: the key now reads as b's
     BOOST_REQUIRE(OConsensus::g_brightid_db->UnlinkAddresses("a"));
     BOOST_CHECK_EQUAL(OwnerOf(0x76), "b");
+    // The same when a user moves to another key: the link of its earlier key is left alone when
+    // that key reads as another's by now.
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("c", Hex(0x77)));
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("d", Hex(0x77))); // by hand: the key now reads as d's
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("c", Hex(0x78)));
+    BOOST_CHECK_EQUAL(OwnerOf(0x77), "d");
+    BOOST_CHECK_EQUAL(OwnerOf(0x78), "c");
 }
 
 BOOST_AUTO_TEST_SUITE_END()
