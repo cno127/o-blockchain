@@ -207,6 +207,11 @@ bool ProcessUserVerification(
             LogPrintf("O Validation: the key named by %s belongs to another identity, not accepted\n", user_key.c_str());
             return false;
         }
+        // A key an identity has left is never accepted again, for any identity.
+        if (g_brightid_db->IsKeyLeft(o_address)) {
+            LogPrintf("O Validation: the key named by %s is one an identity has left, not accepted\n", user_key.c_str());
+            return false;
+        }
         const auto existing = g_brightid_db->ReadUser(user_key);
         if (existing.has_value()) {
             // The country and the birth currency of an identity are for life.
