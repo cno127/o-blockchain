@@ -8,7 +8,8 @@
 //   - a renewal is accepted while the verification still runs;
 //   - the identity provider links a new key, at most once in 30 days, and the
 //     old key stops counting;
-//   - a key belongs to one identity;
+//   - a key belongs to one identity, and a key an identity has left is never
+//     accepted again, for any identity;
 //   - a verification is accepted only if the provider dated it later than the
 //     one stored: an old one is public and could be sent again.
 //
@@ -274,14 +275,47 @@ BOOST_AUTO_TEST_CASE(a_key_belongs_to_one_identity)
     BOOST_CHECK(Counts(0x71, B0 + 40 * DAY));
     BOOST_CHECK(Counts(0x74, B0 + 40 * DAY));
 
-    // A key that an identity has left is free: another identity can be linked to it.
+    // A key that an identity has left is never accepted again: not for another identity.
     BOOST_CHECK(Apply(O_IDV_NEW_KEY, B0 + 40 * DAY)); // alice leaves 0x71
-    BOOST_CHECK(Apply(O_IDV_BOB_WITH_ALICES_KEY, B0 + 41 * DAY)); // 39 days after bob's own key was set
-    BOOST_CHECK_EQUAL(KeyOf(BOB), Hex(0x71));
-    BOOST_CHECK_EQUAL(OwnerOf(0x71), Identity(BOB));
-    BOOST_CHECK_EQUAL(OwnerOf(0x74), "");
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_BOB_WITH_ALICES_KEY, B0 + 41 * DAY), // 39 days after bob's own key was set
+                        "an identity is linked to a key that another has left");
+    BOOST_CHECK_EQUAL(KeyOf(BOB), Hex(0x74));
+    BOOST_CHECK_EQUAL(OwnerOf(0x74), Identity(BOB));
+    BOOST_CHECK_MESSAGE(OwnerOf(0x71).empty(), "the key alice has left is linked to " << OwnerOf(0x71));
+    BOOST_CHECK(Counts(0x74, B0 + 41 * DAY));
+    BOOST_CHECK(!Counts(0x71, B0 + 41 * DAY));
     BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
     BOOST_CHECK_EQUAL(OwnerOf(0x72), Identity(ALICE));
+}
+
+// Not for the identity that left it either, however long after.
+BOOST_AUTO_TEST_CASE(an_identity_does_not_go_back_to_a_key_it_has_left)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, B0 + 30 * DAY)); // alice leaves 0x71
+    const int64_t late{E0 + 3 * DAY};
+    // Dated later than the one stored, same country and currency, more than 30 days after: only the key is wrong.
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_RENEWAL_AFTER_THE_END, late), "an identity goes back to a key it has left");
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
+    BOOST_CHECK_MESSAGE(OwnerOf(0x71).empty(), "the key alice has left is linked to " << OwnerOf(0x71));
+    BOOST_CHECK(!Counts(0x71, late));
+    // With the key it has now, the renewal is accepted.
+    BOOST_CHECK(Apply(O_IDV_NEW_KEY_AFTER_THE_END, late));
+    BOOST_CHECK(Counts(0x72, late));
+}
+
+// And not for an identity that does not exist yet.
+BOOST_AUTO_TEST_CASE(a_new_identity_is_not_verified_with_a_key_another_has_left)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, B0 + 30 * DAY)); // alice leaves 0x71
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_BOB_WITH_ALICES_KEY, B0 + 31 * DAY), "a new identity is verified with a key another has left");
+    BOOST_CHECK(!OConsensus::g_brightid_db->ReadUser(Identity(BOB)).has_value());
+    BOOST_CHECK_EQUAL(KeyOf(BOB), "");
+    BOOST_CHECK(!Counts(0x71, B0 + 31 * DAY));
+    // With a key nobody has had, the same identity is verified.
+    BOOST_CHECK(Apply(O_IDV_BOB, B0 + 31 * DAY));
+    BOOST_CHECK(Counts(0x74, B0 + 31 * DAY));
 }
 
 // An expiration of zero is one year from the date of the verification
@@ -326,6 +360,11 @@ BOOST_AUTO_TEST_CASE(a_change_of_key_leaves_with_its_block)
     BOOST_CHECK(Counts(0x71, B0 + 30 * DAY));
     BOOST_CHECK(!Counts(0x72, B0 + 30 * DAY));
     BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == before);
+    // The key is not one the identity has left: a renewal with it is accepted,
+    // and so is the change of key, when it comes again in another block.
+    BOOST_CHECK(Apply(O_IDV_RENEWAL, B0 + 30 * DAY));
+    BOOST_CHECK(Apply(O_IDV_NEW_KEY, B0 + 31 * DAY));
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
 }
 
 // The record keeps the time of the block that set the key: the 30 days are
