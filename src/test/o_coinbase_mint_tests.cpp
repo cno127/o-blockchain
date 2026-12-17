@@ -26,6 +26,7 @@
 #include <consensus/tx_check.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <hash.h>
 #include <key.h>
 #include <measurement/o_measurement_db.h>
 #include <node/miner.h>
@@ -111,6 +112,33 @@ struct OCoinbaseMintSetup : public RegTestingSetup {
         g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.5, 1.0, /*block_time=*/1 + 2 * OConsensus::StabilizationConfig::UNSTABLE_SECONDS, 0);
     }
     static void MakeStable(const std::string& currency, int height) { g_stabilization_mining.UpdateStabilityStatus(currency, 1.0, 1.0, 1.0, /*block_time=*/0, height); }
+
+    int64_t TipTime() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockTime()); }
+
+    //! Ten new water prices (1.00) and ten new exchange rates for a currency, dated at the tip, so
+    //! that the blocks that follow calculate its average: `rate` 1.0 is on target, 1.5 is 50% away,
+    //! which is the state MakeStable and MakeDue set by hand.
+    int m_measured{0};
+    void Measured(const std::string& fiat, double rate)
+    {
+        const int64_t when{TipTime()};
+        for (int i = 0; i < 10; ++i) {
+            OMeasurement::WaterPriceMeasurement w;
+            w.measurement_id = (HashWriter{} << std::string{"a water price"} << fiat << m_measured++).GetSHA256();
+            w.currency_code = fiat;
+            w.price = 1'000'000;
+            w.price_per_liter = 1'000'000;
+            w.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
+            OMeasurement::ExchangeRateMeasurement e;
+            e.measurement_id = (HashWriter{} << std::string{"an exchange rate"} << fiat << m_measured++).GetSHA256();
+            e.from_currency = "O" + fiat;
+            e.to_currency = fiat;
+            e.exchange_rate = rate;
+            e.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
+        }
+    }
 
     int Height() { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveHeight()); }
     CAmount Subsidy(int height) const { return GetBlockSubsidy(height, Params().GetConsensus()); }
@@ -388,12 +416,16 @@ BOOST_AUTO_TEST_CASE(the_mint_travels_in_the_reward_transaction)
     BOOST_CHECK_EQUAL(g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000).size(), 1U);
 }
 
-// While the currency stays unstable every block carries a mint. Two blocks in a
+// While the currency stays unstable every block carries a mint, as long as new
+// measurements keep coming (without them its average is not calculated any
+// more, and the first block applied would end the mint). Two blocks in a
 // row carry the same payments; they are two transactions, and both exist.
 BOOST_AUTO_TEST_CASE(two_blocks_in_a_row_each_carry_their_mint)
 {
     AddUsers(1); // one recipient: both blocks pay the same person the same amount
     MakeDue("OEUR");
+    Measured("USD", 1.0);
+    Measured("EUR", 1.5);
     const auto first{NewBlock()};
     BOOST_REQUIRE(Submit(first));
     const auto second{NewBlock()};
@@ -477,8 +509,11 @@ BOOST_AUTO_TEST_CASE(a_block_already_accepted_is_read_again_without_recomputing)
 {
     AddUsers(3);
     MakeDue("OEUR");
+    Measured("USD", 1.0);
+    Measured("EUR", 1.5);
     for (int i = 0; i < 3; ++i) BOOST_REQUIRE(Submit(NewBlock()));
     BOOST_REQUIRE_EQUAL(Height(), 6);
+    BOOST_REQUIRE_EQUAL(g_stabilization_mining.GetStabilizationHistory("OEUR", 0, 1000).size(), 3U); // each of the three carries a mint
     // The currency has recovered since: computed now, no mint would be due.
     MakeStable("OEUR", 6);
 
@@ -497,6 +532,9 @@ BOOST_AUTO_TEST_CASE(the_largest_mint_fits_in_a_block)
     AddUsers(OConsensus::MINT_OUTPUTS_PER_BLOCK + 200);
     MakeDue("OEUR");
     MakeDue("OJPY");
+    Measured("USD", 1.0);
+    Measured("EUR", 1.5);
+    Measured("JPY", 1.5);
     const int height{4};
 
     // Two currencies cause a mint: each has half of the payments.
@@ -675,7 +713,8 @@ BOOST_AUTO_TEST_CASE(a_mint_stops_at_what_a_block_can_carry)
     ReconnectTip();
     CheckMintCoins(*block, /*present=*/true);
 
-    // The next block carries its own.
+    // The node still builds and accepts a block after it. (That one carries no mint: no
+    // measurement is stored here, so the block above could not calculate the average again.)
     std::shared_ptr<CBlock> next;
     try { next = NewBlock(); } catch (const std::exception& e) { why = e.what(); }
     BOOST_REQUIRE_MESSAGE(next, "no block after it: " << why);
@@ -774,6 +813,50 @@ BOOST_AUTO_TEST_CASE(the_inherited_limit_holds_everywhere_else)
     BOOST_CHECK_EQUAL(at_ceiling.total, BLOCK_MINT_CEILING);
     vout.back().nValue += 1;
     BOOST_CHECK(!ReadCoinbaseMint(vout).well_formed);
+}
+
+// The recipients of a mint are born in the currencies measured as stable. A
+// currency whose average cannot be calculated is not one of them (decided 16
+// December 2026), and an unstable currency in that case is not minted.
+BOOST_AUTO_TEST_CASE(the_users_of_a_currency_that_is_not_calculated_receive_nothing)
+{
+    AddUsers(3); // born in OUSD
+    MakeDue("OEUR");
+    const auto block{NewBlock()};
+    const int height{4};
+    BOOST_CHECK(!g_stabilization_mining.ExpectedMintOutputs(*block, height).empty());
+
+    // The currency of the recipients is not calculated any more: nobody to pay, no mint.
+    g_stabilization_mining.MarkAverageNotCalculated("OUSD");
+    BOOST_CHECK(!g_stabilization_mining.GetStabilityStatus("OUSD")->IsStable());
+    BOOST_CHECK(g_stabilization_mining.ExpectedMintOutputs(*block, height).empty());
+    BOOST_CHECK(OConsensus::ShouldTriggerStabilization(*block, height)); // OEUR is still due
+
+    // Stable again: paid again.
+    MakeStable("OUSD", 4);
+    BOOST_CHECK(!g_stabilization_mining.ExpectedMintOutputs(*block, height).empty());
+
+    // The unstable currency is not calculated any more: nothing is due, nothing is created.
+    g_stabilization_mining.MarkAverageNotCalculated("OEUR");
+    const auto info{*g_stabilization_mining.GetStabilityStatus("OEUR")};
+    BOOST_CHECK(!info.IsUnstable());
+    BOOST_CHECK_EQUAL(info.unstable_since_time, 0);
+    BOOST_CHECK(info.stability_ratio == 0.5); // the last calculated gap stays in the record
+    BOOST_CHECK(!OConsensus::IsMintDue(info));
+    BOOST_CHECK(!OConsensus::ShouldTriggerStabilization(*block, height));
+    BOOST_CHECK_EQUAL(g_stabilization_mining.CalculateStabilizationCoins(*block, height), 0);
+    BOOST_CHECK(g_stabilization_mining.ExpectedMintOutputs(*block, height).empty());
+
+    // Marking again, or marking a currency that was never judged, writes nothing.
+    const auto before{g_stabilization_mining.GetAllStabilityStatus().size()};
+    g_stabilization_mining.MarkAverageNotCalculated("OEUR");
+    g_stabilization_mining.MarkAverageNotCalculated("OJPY");
+    BOOST_CHECK_EQUAL(g_stabilization_mining.GetAllStabilityStatus().size(), before);
+    BOOST_CHECK(!g_stabilization_mining.GetStabilityStatus("OJPY").has_value());
+    // A currency marked inactive stays so.
+    g_stabilization_mining.MarkCurrencyInactive("OGBP", 4);
+    g_stabilization_mining.MarkAverageNotCalculated("OGBP");
+    BOOST_CHECK(g_stabilization_mining.GetStabilityStatus("OGBP")->IsInactive());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

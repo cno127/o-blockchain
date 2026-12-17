@@ -144,6 +144,17 @@ void StabilizationMining::MarkCurrencyInactive(const std::string& currency, int 
     LogPrintf("O Stabilization: Currency %s marked as INACTIVE\n", currency);
 }
 
+void StabilizationMining::MarkAverageNotCalculated(const std::string& currency) {
+    const auto it{m_currency_status.find(currency)};
+    if (it == m_currency_status.end() || !(it->second.IsStable() || it->second.IsUnstable())) return;
+    OJournalCurrencyStatus(currency);
+    it->second.status = StabilityStatus::UNKNOWN;
+    it->second.unstable_since_height = 0;
+    it->second.unstable_since_time = 0;
+    StoreStabilityStatus(currency);
+    LogPrintf("O Stabilization: the average of %s cannot be calculated (too few new measurements): neither stable nor unstable\n", currency);
+}
+
 CAmount StabilizationMining::CalculateStabilizationCoins(const CBlock& block, int height) {
     CAmount total_coins = 0;
     for (const auto& currency : GetUnstableCurrencies()) {
