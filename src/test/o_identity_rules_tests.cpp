@@ -548,4 +548,31 @@ BOOST_AUTO_TEST_CASE(a_correction_leaves_with_its_block)
     BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
 }
 
+// The record keeps whether the key can still be corrected.
+BOOST_AUTO_TEST_CASE(the_record_keeps_whether_the_key_can_be_corrected)
+{
+    BOOST_CHECK_EQUAL(OConsensus::KEY_CORRECTION_SECONDS, 7 * DAY);
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    BOOST_REQUIRE(Apply(O_IDV_RENEWAL, B0 + DAY));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change));
+    BOOST_CHECK(Record(ALICE).key_correction_open);
+    BOOST_REQUIRE(Apply(O_IDC_RENEWAL_SECOND_KEY, change + DAY));
+    BOOST_CHECK(Record(ALICE).key_correction_open);
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, change);
+    // Written and read back.
+    DataStream ss{};
+    ss << Record(ALICE);
+    VerifiedUser read;
+    ss >> read;
+    BOOST_CHECK(read.key_correction_open);
+    BOOST_CHECK_EQUAL(read.key_set_time, change);
+    BOOST_CHECK(ss.empty());
+    BOOST_REQUIRE(Apply(O_IDV_THIRD_KEY, change + 2 * DAY));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, change + 2 * DAY);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

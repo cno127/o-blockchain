@@ -248,6 +248,13 @@ bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time);
  *  verification included (decided 17 December 2026). */
 inline constexpr int64_t KEY_CHANGE_SECONDS{30 * 24 * 60 * 60};
 
+/** A key linked by mistake: after a change of key, the identity provider may
+ *  change the key once more without waiting KEY_CHANGE_SECONDS, within this
+ *  time of the change, by the time of the blocks. One correction for one
+ *  change; KEY_CHANGE_SECONDS are then counted from the correction (decided
+ *  17 December 2026). */
+inline constexpr int64_t KEY_CORRECTION_SECONDS{7 * 24 * 60 * 60};
+
 /** Does this user's verification still run at the time of the block? Its last
  *  second is `expiration_timestamp` itself. */
 inline bool VerificationRunsAt(const VerifiedUser& user, int64_t block_time)
