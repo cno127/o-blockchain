@@ -404,4 +404,32 @@ BOOST_AUTO_TEST_CASE(the_record_keeps_when_the_key_was_set)
     BOOST_CHECK_EQUAL(OwnerOf(0x78), "c");
 }
 
+// The mark of a key an identity has left: written when the key is replaced,
+// part of the state the nodes compare, and gone when the block leaves.
+BOOST_AUTO_TEST_CASE(the_mark_of_a_key_left)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x71)));
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, B0 + 30 * DAY));
+    BOOST_CHECK(OConsensus::g_brightid_db->IsKeyLeft(Hex(0x71)));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)));
+    // A renewal with the same key leaves no mark.
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY_AFTER_THE_END, E0 + 3 * DAY));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)));
+    // A user whose earlier key reads as another's by now does not mark it.
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("c", Hex(0x77)));
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("d", Hex(0x77)));
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses("c", Hex(0x78)));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x77)));
+    // Unlinking a user (the undo of its first verification) marks nothing.
+    BOOST_REQUIRE(OConsensus::g_brightid_db->UnlinkAddresses("c"));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x78)));
+    // The mark is in the state hash.
+    const uint256 marked{OConsensus::g_brightid_db->GetStateHash()};
+    BOOST_REQUIRE(OConsensus::g_brightid_db->LinkAddresses(Identity(ALICE), Hex(0x71))); // as the undo of a block does
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x71)));
+    BOOST_CHECK(OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)));
+    BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() != marked);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

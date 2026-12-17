@@ -262,8 +262,14 @@ bool CIdentityUserDB::LinkAddresses(const std::string& provider_address, const s
         std::string owner;
         if (m_db->Read(std::make_pair(DB_O_TO_BRIGHTID, previous_key), owner) && owner == provider_address) {
             batch.Erase(std::make_pair(DB_O_TO_BRIGHTID, previous_key));
+            // The key is one an identity has left: never accepted again.
+            batch.Write(std::make_pair(DB_O_KEY_LEFT, previous_key), provider_address);
         }
     }
+    // A key the user is linked to is not one it has left. A verification that
+    // names a left key is refused before it comes here: this is the undo of a
+    // block putting the earlier key back.
+    batch.Erase(std::make_pair(DB_O_KEY_LEFT, o_address));
     
     // Store both directions for fast lookup
     batch.Write(std::make_pair(DB_BRIGHTID_TO_O, provider_address), o_address);
@@ -277,6 +283,12 @@ bool CIdentityUserDB::LinkAddresses(const std::string& provider_address, const s
     }
     
     return success;
+}
+
+bool CIdentityUserDB::IsKeyLeft(const std::string& o_address) const
+{
+    LOCK(m_db_mutex);
+    return m_db->Exists(std::make_pair(DB_O_KEY_LEFT, o_address));
 }
 
 bool CIdentityUserDB::UnlinkAddresses(const std::string& provider_address)

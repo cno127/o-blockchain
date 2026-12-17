@@ -23,6 +23,7 @@ namespace OConsensus {
 static constexpr uint8_t DB_BRIGHTID_USER = 'u';           // User data by BrightID address
 static constexpr uint8_t DB_BRIGHTID_TO_O = 'b';           // BrightID address -> O address mapping
 static constexpr uint8_t DB_O_TO_BRIGHTID = 'o';           // O address -> BrightID address mapping
+static constexpr uint8_t DB_O_KEY_LEFT = 'k';              // O address an identity has left -> that identity
 static constexpr uint8_t DB_ANONYMOUS_ID = 'a';            // BrightID address -> Anonymous ID
 static constexpr uint8_t DB_ANONYMOUS_REP = 'r';           // Anonymous ID -> Reputation score
 static constexpr uint8_t DB_BRIGHTID_STATS = 's';          // Statistics
@@ -109,6 +110,12 @@ public:
     
     /** Unlink provider address from O address */
     bool UnlinkAddresses(const std::string& provider_address);
+
+    /** Has an identity left this key? Such a key is never accepted again, for
+     *  any identity (decided 17 December 2026). LinkAddresses writes the mark
+     *  when it replaces the key of a user, and removes it when the user is
+     *  linked to that key again, which only the undo of a block does. */
+    bool IsKeyLeft(const std::string& o_address) const;
     
     /** Get O address for provider address */
     std::optional<std::string> GetOAddress(const std::string& provider_address) const;
