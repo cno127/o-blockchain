@@ -17,6 +17,7 @@
 #include <consensus/o_tx_validation.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/validation.h>
+#include <hash.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_measurement_db.h>
 #include <node/miner.h>
@@ -33,6 +34,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include <map>
@@ -104,6 +106,31 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
             OMeasurement::ExchangeRateMeasurement e;
             e.measurement_id = uint256{m_next_id++};
+            e.from_currency = "OUSD";
+            e.to_currency = "USD";
+            e.exchange_rate = rate;
+            e.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
+        }
+    }
+
+    //! `waters` water prices in USD and `rates` OUSD -> USD rates, all dated `when`.
+    int m_new_values{0};
+    void AddNew(int waters, int rates, int64_t water_price, double rate, int64_t when)
+    {
+        const auto id{[this] { return (HashWriter{} << std::string{"a new value"} << m_new_values++).GetSHA256(); }};
+        for (int i = 0; i < waters; ++i) {
+            OMeasurement::WaterPriceMeasurement w;
+            w.measurement_id = id();
+            w.currency_code = "USD";
+            w.price = water_price;
+            w.price_per_liter = water_price;
+            w.timestamp = when;
+            BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
+        }
+        for (int i = 0; i < rates; ++i) {
+            OMeasurement::ExchangeRateMeasurement e;
+            e.measurement_id = id();
             e.from_currency = "OUSD";
             e.to_currency = "USD";
             e.exchange_rate = rate;
@@ -637,6 +664,137 @@ BOOST_AUTO_TEST_CASE(the_record_keeps_the_two_times_of_the_wait)
     g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.5, 1.0, /*block_time=*/9'000, 14);
     g_stabilization_mining.UpdateStabilityStatus("OUSD", 1.0, 1.5, 1.0, /*block_time=*/8'000, 15);
     BOOST_CHECK(!OConsensus::IsMintDue(info()));
+}
+
+// ---------------------------------------------------------------------------
+// An average is calculated again only with enough NEW values: at least 10
+// water prices and 10 exchange rates dated in the 24 hours that end at the
+// block (decided on 16 December 2026). An average over very few values, or
+// over no new one, means nothing. Before: 5 values anywhere in the last 7
+// days were enough, at every block.
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_currency_is_judged_from_ten_new_values_of_each_kind)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const auto status{[] { return g_stabilization_mining.GetStabilityStatus("OUSD"); }};
+    const auto judged{[&] { return status().has_value() && (status()->IsStable() || status()->IsUnstable()); }};
+    const int64_t t{TipTime() + 60};
+
+    // Nine water prices and nine rates (water at 1.50 dollars, the rate at 3.00): not enough.
+    AddNew(9, 9, 1'500'000, 3.0, t - 10);
+    mine_at(t);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged on nine new values of each kind");
+    // A tenth water price: the rates are still nine.
+    AddNew(1, 0, 1'500'000, 3.0, t + 10);
+    mine_at(t + 20);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged on nine new exchange rates");
+    // The tenth rate.
+    AddNew(0, 1, 1'500'000, 3.0, t + 30);
+    mine_at(t + 40);
+    BOOST_REQUIRE(judged());
+    BOOST_CHECK(status()->IsUnstable());
+
+    // New means dated in the 24 hours that end at the block. One second after
+    // the last value has left them, with 20 values in the 7 days of the
+    // average: not judged any more.
+    mine_at(t + 30 + DAY + 1);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged with no value dated in the last 24 hours");
+
+    // Both ends count: ten of each dated exactly 24 hours before the block are new.
+    const int64_t x{t + 2 * DAY};
+    AddNew(10, 10, 1'500'000, 3.0, x);
+    mine_at(x + DAY);
+    BOOST_REQUIRE(judged());
+    BOOST_CHECK(status()->IsUnstable());
+    // Dated 24 hours and one second before the block, they are not.
+    const int64_t y{x + DAY + 100};
+    AddNew(10, 10, 1'500'000, 3.0, y);
+    mine_at(y + DAY + 1);
+    BOOST_CHECK_MESSAGE(!judged(), "values dated 24 hours and one second before the block count as new");
+}
+
+// While the average of an unstable currency cannot be calculated, nothing is
+// created for it: no reward and no fine on its last known gap. When it can be
+// calculated again and the currency is still unstable, the 24-hour wait starts
+// again from that block.
+BOOST_AUTO_TEST_CASE(the_fine_stops_while_the_average_cannot_be_calculated)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto due{[&] { return OConsensus::ShouldTriggerStabilization(*NewBlock(), Height() + 1); }};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const auto status{[] { return *g_stabilization_mining.GetStabilityStatus("OUSD"); }};
+    const int64_t start{TipTime() + 60};
+
+    AddNew(10, 10, 1'500'000, 3.0, start - 10);
+    mine_at(start);
+    BOOST_REQUIRE(status().IsUnstable());
+    BOOST_CHECK(!due());
+    // New values keep coming: after 24 hours the fine is due.
+    AddNew(10, 10, 1'500'000, 3.0, start + DAY / 2);
+    mine_at(start + DAY / 2 + 10);
+    BOOST_CHECK(!due());
+    mine_at(start + DAY);
+    BOOST_REQUIRE(status().IsUnstable());
+    BOOST_REQUIRE(due());
+    const double gap{status().stability_ratio};
+
+    // A day later no new value has come.
+    mine_at(start + 2 * DAY);
+    BOOST_CHECK_MESSAGE(!due(), "a currency whose average cannot be calculated is still fined, on its last known gap");
+    BOOST_CHECK(!status().IsUnstable());
+    BOOST_CHECK(!status().IsStable());
+    BOOST_CHECK(status().stability_ratio == gap); // the record keeps the last calculated values
+    mine_at(start + 2 * DAY + 50);
+    BOOST_CHECK(!due());
+
+    // The values come back, still 100% away: unstable, and the wait starts at this block.
+    const int64_t back{start + 2 * DAY + 200};
+    AddNew(10, 10, 1'500'000, 3.0, back - 100);
+    mine_at(back);
+    BOOST_REQUIRE(status().IsUnstable());
+    BOOST_CHECK_MESSAGE(status().unstable_since_time == back, "the wait runs from " << status().unstable_since_time << ", not from the block where the average came back, " << back);
+    BOOST_CHECK(!due());
+    AddNew(10, 10, 1'500'000, 3.0, back + DAY / 2);
+    mine_at(back + DAY - 1);
+    BOOST_CHECK(!due());
+    mine_at(back + DAY);
+    BOOST_CHECK(due());
+}
+
+// A currency that was stable and is no longer measured is not counted as
+// stable: its users receive no reward. The mark leaves with its block.
+BOOST_AUTO_TEST_CASE(a_currency_no_longer_measured_is_not_counted_as_stable)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const auto counted_stable{[] {
+        const auto stable{g_stabilization_mining.GetStableCurrencies()};
+        return std::find(stable.begin(), stable.end(), "OUSD") != stable.end();
+    }};
+    const int64_t start{TipTime() + 60};
+
+    AddNew(10, 10, 1'500'000, 1.5, start - 10); // on target
+    mine_at(start);
+    BOOST_REQUIRE(counted_stable());
+    const std::string judged{State()};
+
+    mine_at(start + DAY + 1);
+    BOOST_CHECK_MESSAGE(!counted_stable(), "a currency with no new value is still counted as stable");
+    const std::string not_calculated{State()};
+    BOOST_CHECK(not_calculated != judged);
+    InvalidateTip();
+    BOOST_CHECK_EQUAL(State(), judged);
+    mine_at(start + DAY + 2);
+    BOOST_CHECK(!counted_stable());
+    BOOST_CHECK_EQUAL(State(), not_calculated); // marked once: later blocks write nothing more
+    mine_at(start + DAY + 3);
+    BOOST_CHECK_EQUAL(State(), not_calculated);
+
+    // New values on target: stable again.
+    AddNew(10, 10, 1'500'000, 1.5, start + DAY + 100);
+    mine_at(start + DAY + 200);
+    BOOST_CHECK(counted_stable());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
