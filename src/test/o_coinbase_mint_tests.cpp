@@ -853,6 +853,10 @@ BOOST_AUTO_TEST_CASE(the_users_of_a_currency_that_is_not_calculated_receive_noth
     g_stabilization_mining.MarkAverageNotCalculated("OJPY");
     BOOST_CHECK_EQUAL(g_stabilization_mining.GetAllStabilityStatus().size(), before);
     BOOST_CHECK(!g_stabilization_mining.GetStabilityStatus("OJPY").has_value());
+    // A currency marked inactive stays so.
+    g_stabilization_mining.MarkCurrencyInactive("OGBP", 4);
+    g_stabilization_mining.MarkAverageNotCalculated("OGBP");
+    BOOST_CHECK(g_stabilization_mining.GetStabilityStatus("OGBP")->IsInactive());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

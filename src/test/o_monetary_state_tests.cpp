@@ -763,4 +763,95 @@ BOOST_AUTO_TEST_CASE(a_currency_no_longer_measured_is_not_counted_as_stable)
     BOOST_CHECK(counted_stable());
 }
 
+// Each kind must have its own new values: ten new water prices do not make up
+// for exchange rates that stopped coming, nor the other way round. And a value
+// dated after the block is not a new value of that block (block times may
+// step back a little).
+BOOST_AUTO_TEST_CASE(each_kind_of_measurement_must_have_its_new_values)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const auto status{[] { return g_stabilization_mining.GetStabilityStatus("OUSD"); }};
+    const auto judged{[&] { return status().has_value() && (status()->IsStable() || status()->IsUnstable()); }};
+    const int64_t t{TipTime() + 60};
+
+    // Ten new exchange rates and nine new water prices: not judged.
+    AddNew(9, 10, 1'500'000, 3.0, t - 10);
+    mine_at(t);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged on nine new water prices");
+    AddNew(1, 0, 1'500'000, 3.0, t + 10);
+    mine_at(t + 20);
+    BOOST_REQUIRE(judged());
+
+    // A day later the water prices keep coming and the exchange rates do not.
+    const int64_t u{t + DAY + 100};
+    AddNew(10, 0, 1'500'000, 3.0, u - 10);
+    mine_at(u);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is still judged when no new exchange rate has come");
+
+    // The other way round: the exchange rates come, the water prices are a day old.
+    const int64_t v{u + DAY + 100};
+    AddNew(0, 10, 1'500'000, 3.0, v - 10);
+    mine_at(v);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged when no new water price has come");
+
+    // Ten water prices dated after the block, with ten new exchange rates: not judged.
+    const int64_t w{v + DAY + 100};
+    AddNew(0, 10, 1'500'000, 3.0, w - 10);
+    AddNew(10, 0, 1'500'000, 3.0, w + 50);
+    mine_at(w);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged on water prices dated after the block");
+
+    // Ten exchange rates dated after the block, with ten new water prices: not judged.
+    const int64_t y{w + DAY + 500};
+    AddNew(10, 0, 1'500'000, 3.0, y - 10);
+    AddNew(0, 10, 1'500'000, 3.0, y + 50);
+    mine_at(y);
+    BOOST_CHECK_MESSAGE(!judged(), "the currency is judged on exchange rates dated after the block");
+
+    // A block dated after them: ten new values of each kind, judged again.
+    mine_at(y + 100);
+    BOOST_REQUIRE(judged());
+    BOOST_CHECK(status()->IsUnstable());
+}
+
+// The mark is stored (a node that restarts reads it), and it is written once:
+// the blocks that follow note nothing for the currency in their journal.
+BOOST_AUTO_TEST_CASE(the_mark_is_stored_and_written_once)
+{
+    const int64_t DAY{24 * 60 * 60};
+    const auto mine_at{[&](int64_t when) { SetMockTime(when); BOOST_REQUIRE(Submit(NewBlock(when))); }};
+    const auto tip{[&] { return WITH_LOCK(m_node.chainman->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()); }};
+    const auto journal_size{[](const uint256& block) {
+        const auto journal{OConsensus::g_brightid_db->ReadBlockJournal(block)};
+        BOOST_REQUIRE(journal.has_value());
+        return journal->size();
+    }};
+    const uint256 quiet_block{tip()}; // a block of the chain of the test: it changed nothing
+    const int64_t start{TipTime() + 60};
+
+    AddNew(10, 10, 1'500'000, 1.5, start - 10);
+    mine_at(start);
+    BOOST_REQUIRE(g_stabilization_mining.GetStabilityStatus("OUSD")->IsStable());
+    const std::string stored_judged{Stored()};
+    BOOST_CHECK(journal_size(tip()) > journal_size(quiet_block)); // the block that judged noted the currency
+
+    mine_at(start + DAY + 1); // no new value: marked
+    const std::string marked{State()};
+    BOOST_CHECK(!g_stabilization_mining.GetStabilityStatus("OUSD")->IsStable());
+    BOOST_CHECK_MESSAGE(Stored() != stored_judged, "the mark is in memory and not in the database");
+    BOOST_CHECK(journal_size(tip()) > journal_size(quiet_block)); // the block that marked noted it
+
+    mine_at(start + DAY + 2);
+    BOOST_CHECK_MESSAGE(journal_size(tip()) == journal_size(quiet_block),
+                        "a block notes a currency that is already marked: its journal has " << journal_size(tip()) << " bytes, an empty one " << journal_size(quiet_block));
+    BOOST_CHECK_EQUAL(State(), marked);
+
+    // A node that restarts reads the mark.
+    g_stabilization_mining.ClearMemoryForTest();
+    BOOST_REQUIRE(State().empty());
+    BOOST_CHECK_EQUAL(g_stabilization_mining.LoadFromDisk(), 1);
+    BOOST_CHECK_EQUAL(State(), marked);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
