@@ -47,12 +47,14 @@ struct VerifiedUser {
     double trust_score;                  // Trust score from social graph
     bool is_active;                      // Whether user is currently active
     int64_t key_set_time;                // Time of the block that linked the user's key (a key changes at most once in 30 days)
+    bool key_correction_open;            // The key was set by a change of key that has not been corrected (one correction, within 7 days)
     
     VerifiedUser()
         : brightid_address(), context_id(), status(BrightIDStatus::UNVERIFIED),
           method(BrightIDVerificationMethod::UNKNOWN), verification_timestamp(0),
           expiration_timestamp(0), sponsor_address(), connections(),
-          trust_score(0.0), is_active(false), key_set_time(0) {}
+          trust_score(0.0), is_active(false), key_set_time(0),
+          key_correction_open(false) {}
     
     SERIALIZE_METHODS(VerifiedUser, obj) {
         // Convert double to int64_t for serialization (6 decimal precision)
@@ -63,7 +65,7 @@ struct VerifiedUser {
         READWRITE(obj.brightid_address, obj.context_id, status_val, method_val,
                   obj.verification_timestamp, obj.expiration_timestamp,
                   obj.sponsor_address, obj.connections, trust_score_int, obj.is_active,
-                  obj.key_set_time);
+                  obj.key_set_time, obj.key_correction_open);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.status = static_cast<BrightIDStatus>(status_val));

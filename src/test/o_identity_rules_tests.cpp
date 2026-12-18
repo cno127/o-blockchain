@@ -10,6 +10,8 @@
 //     old key stops counting;
 //   - a key belongs to one identity, and a key an identity has left is never
 //     accepted again, for any identity;
+//   - a key linked by mistake is corrected: after a change of key the provider
+//     may change it once more within 7 days, without waiting the 30;
 //   - a verification is accepted only if the provider dated it later than the
 //     one stored: an old one is public and could be sent again.
 //
@@ -36,6 +38,7 @@
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <streams.h>
+#include <test/o_identity_correction_vectors.h>
 #include <test/o_identity_rules_vectors.h>
 #include <test/o_test_identity_provider_vectors.h>
 #include <test/util/setup_common.h>
@@ -430,6 +433,146 @@ BOOST_AUTO_TEST_CASE(the_mark_of_a_key_left)
     BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x71)));
     BOOST_CHECK(OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)));
     BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() != marked);
+}
+
+// A key linked by the provider's mistake (the wrong wallet, or someone who
+// passed for the user): after a change of key, the provider may change the key
+// once more within 7 days, by the time of the blocks, without waiting the 30
+// days. One correction for one change (decided 17 December 2026).
+BOOST_AUTO_TEST_CASE(a_key_linked_by_mistake_is_corrected_once_within_7_days)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    // The first verification is not a change of key: nothing to correct.
+    BOOST_CHECK(!Apply(O_IDV_NEW_KEY, B0 + DAY));
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x71));
+
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change)); // 0x72, by mistake
+    // Not in a block dated before the change, and not one second after the 7 days.
+    BOOST_CHECK(!Apply(O_IDV_THIRD_KEY, change - 100));
+    BOOST_CHECK(!Apply(O_IDV_THIRD_KEY, change + 7 * DAY + 1));
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
+    // At 7 days: corrected.
+    const int64_t corrected{change + 7 * DAY};
+    BOOST_CHECK_MESSAGE(Apply(O_IDV_THIRD_KEY, corrected), "the key linked by mistake is not corrected within 7 days");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
+    BOOST_CHECK(Counts(0x73, corrected));
+    BOOST_CHECK(!Counts(0x72, corrected));
+    BOOST_CHECK_EQUAL(OwnerOf(0x72), "");
+    // The key linked by mistake is one the identity has left: never accepted again.
+    BOOST_CHECK_MESSAGE(OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)), "the key linked by mistake is not marked as left");
+
+    // One correction: the next change waits 30 days, counted from the correction.
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_ALICE_WITH_BOBS_KEY, corrected + DAY), "a second correction is accepted");
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_ALICE_WITH_BOBS_KEY, corrected + 30 * DAY - 1), "the 30 days are not counted from the correction");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity has left the corrected key");
+    BOOST_CHECK(Apply(O_IDV_ALICE_WITH_BOBS_KEY, corrected + 30 * DAY)); // 0x74: nobody has it here
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x74));
+
+    // That was a change of key again: it can be corrected, once.
+    BOOST_CHECK_MESSAGE(Apply(O_IDC_FIFTH_KEY, corrected + 31 * DAY), "a later change of key is not corrected");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x79), "the identity is not linked to the corrected key");
+    BOOST_CHECK(!Apply(O_IDC_SIXTH_KEY, corrected + 32 * DAY));
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x79), "the identity has left the corrected key");
+}
+
+// A renewal with the key in place does not use the correction, and does not
+// move the 7 days.
+BOOST_AUTO_TEST_CASE(a_renewal_does_not_use_the_correction_nor_move_the_7_days)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change));
+    BOOST_REQUIRE(Apply(O_IDC_RENEWAL_SECOND_KEY, change + 3 * DAY));
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
+    BOOST_CHECK_EQUAL(Record(ALICE).expiration_timestamp, E0 + 5 * DAY);
+    BOOST_CHECK(!Apply(O_IDV_THIRD_KEY, change + 7 * DAY + 1)); // 7 days from the change, not from the renewal
+    BOOST_CHECK_MESSAGE(Apply(O_IDV_THIRD_KEY, change + 7 * DAY), "a renewal has used the correction");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
+}
+
+// A correction that is refused for its key (the key of another, or a key an
+// identity has left) does not use the correction.
+BOOST_AUTO_TEST_CASE(a_refused_correction_does_not_use_it)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_REQUIRE(Apply(O_IDV_BOB, B0)); // 0x74 is bob's
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change));
+    BOOST_CHECK(!Apply(O_IDV_ALICE_WITH_BOBS_KEY, change + DAY));  // the key of another
+    BOOST_CHECK(!Apply(O_IDV_RENEWAL_AFTER_THE_END, change + DAY)); // 0x71: a key alice has left
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
+    BOOST_CHECK_EQUAL(OwnerOf(0x74), Identity(BOB));
+    BOOST_CHECK_MESSAGE(Apply(O_IDV_THIRD_KEY, change + 2 * DAY), "a refused correction has used the correction");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
+}
+
+// A correction leaves with its block: the identity is linked to the key it had,
+// that key is not one it has left, and the correction can come again.
+BOOST_AUTO_TEST_CASE(a_correction_leaves_with_its_block)
+{
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change));
+    const uint256 before{OConsensus::g_brightid_db->GetStateHash()};
+
+    const auto data{Message(O_IDV_THIRD_KEY)};
+    CMutableTransaction carrying;
+    carrying.vin.emplace_back();
+    carrying.vin[0].prevout.n = 0; // spends something: not a reward transaction
+    carrying.vout.emplace_back(0, data.ToScript());
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(carrying));
+    const uint256 block_hash{uint256{93}};
+
+    OConsensus::OJournalBegin(block_hash);
+    OConsensus::OJournalNoteAhead();
+    OConsensus::NoteOBlockRecords(block);
+    OConsensus::OJournalStoreNoted();
+    BOOST_CHECK_MESSAGE(OConsensus::ProcessUserVerification(data, *block.vtx[0], /*height=*/11, /*block_time=*/change + DAY),
+                        "the key linked by mistake is not corrected within 7 days");
+    OConsensus::OJournalEnd();
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
+    BOOST_CHECK_MESSAGE(OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)), "the key linked by mistake is not marked as left");
+
+    BOOST_REQUIRE(OConsensus::UndoOBlockState(block_hash));
+    BOOST_CHECK_EQUAL(KeyOf(ALICE), Hex(0x72));
+    BOOST_CHECK_EQUAL(OwnerOf(0x72), Identity(ALICE));
+    BOOST_CHECK_EQUAL(OwnerOf(0x73), "");
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x72)));
+    BOOST_CHECK(!OConsensus::g_brightid_db->IsKeyLeft(Hex(0x73)));
+    BOOST_CHECK(OConsensus::g_brightid_db->GetStateHash() == before);
+    // The correction comes again in another block, and is then used.
+    BOOST_CHECK_MESSAGE(Apply(O_IDV_THIRD_KEY, change + 2 * DAY), "the correction is not accepted after its block has left");
+    BOOST_CHECK_MESSAGE(!Apply(O_IDV_ALICE_WITH_BOBS_KEY, change + 3 * DAY), "a second correction is accepted");
+    BOOST_CHECK_MESSAGE(KeyOf(ALICE) == Hex(0x73), "the identity is not linked to the corrected key");
+}
+
+// The record keeps whether the key can still be corrected.
+BOOST_AUTO_TEST_CASE(the_record_keeps_whether_the_key_can_be_corrected)
+{
+    BOOST_CHECK_EQUAL(OConsensus::KEY_CORRECTION_SECONDS, 7 * DAY);
+    BOOST_REQUIRE(Apply(FIRST, B0));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    BOOST_REQUIRE(Apply(O_IDV_RENEWAL, B0 + DAY));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    const int64_t change{B0 + 30 * DAY};
+    BOOST_REQUIRE(Apply(O_IDV_NEW_KEY, change));
+    BOOST_CHECK(Record(ALICE).key_correction_open);
+    BOOST_REQUIRE(Apply(O_IDC_RENEWAL_SECOND_KEY, change + DAY));
+    BOOST_CHECK(Record(ALICE).key_correction_open);
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, change);
+    // Written and read back.
+    DataStream ss{};
+    ss << Record(ALICE);
+    VerifiedUser read;
+    ss >> read;
+    BOOST_CHECK(read.key_correction_open);
+    BOOST_CHECK_EQUAL(read.key_set_time, change);
+    BOOST_CHECK(ss.empty());
+    BOOST_REQUIRE(Apply(O_IDV_THIRD_KEY, change + 2 * DAY));
+    BOOST_CHECK(!Record(ALICE).key_correction_open);
+    BOOST_CHECK_EQUAL(Record(ALICE).key_set_time, change + 2 * DAY);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

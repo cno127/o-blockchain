@@ -200,6 +200,7 @@ bool ProcessUserVerification(
     // The rules of an identity (decided 13, 15 and 17 December 2026).
     const std::string o_address = HexStr(data.o_pubkey.GetPubKey());
     int64_t key_set_time = block_time;
+    bool key_correction_open = false;
     if (g_brightid_db) {
         // A key belongs to one identity.
         const auto owner = g_brightid_db->GetBrightIDAddress(o_address);
@@ -234,10 +235,20 @@ bool ProcessUserVerification(
             const auto current_key = g_brightid_db->GetOAddress(user_key);
             if (current_key.has_value() && *current_key == o_address) {
                 key_set_time = existing->key_set_time;
-            } else if (current_key.has_value() && block_time - existing->key_set_time < KEY_CHANGE_SECONDS) {
-                LogPrintf("O Validation: the key of %s was set at %d, it cannot change before %d\n", user_key.c_str(),
-                          existing->key_set_time, existing->key_set_time + KEY_CHANGE_SECONDS);
-                return false;
+                key_correction_open = existing->key_correction_open;
+            } else if (current_key.has_value()) {
+                const int64_t since = block_time - existing->key_set_time;
+                if (since >= KEY_CHANGE_SECONDS) {
+                    // A change of key. If the key is linked by mistake, it can be corrected once.
+                    key_correction_open = true;
+                } else if (existing->key_correction_open && since >= 0 && since <= KEY_CORRECTION_SECONDS) {
+                    // The correction of a change of key. There is no second
+                    // one: the next change waits KEY_CHANGE_SECONDS from here.
+                } else {
+                    LogPrintf("O Validation: the key of %s was set at %d, it cannot change before %d\n", user_key.c_str(),
+                              existing->key_set_time, existing->key_set_time + KEY_CHANGE_SECONDS);
+                    return false;
+                }
             }
         }
     }
@@ -254,6 +265,7 @@ bool ProcessUserVerification(
     user.trust_score = 1.0;  // Can be parsed from verification_data if needed
     user.is_active = true;
     user.key_set_time = key_set_time;
+    user.key_correction_open = key_correction_open;
     
     // Store in database
     if (g_brightid_db) {
