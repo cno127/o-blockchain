@@ -2087,4 +2087,114 @@ BOOST_FIXTURE_TEST_CASE(the_answers_arrive_in_a_block_and_leave_with_it, Validat
     for (const auto& invitation : CoinbaseInvitations(*NewBlock({}, t0 + 2400))) BOOST_CHECK(invitation.measurement_id != measured);
 }
 
+// ---------------------------------------------------------------------------
+// Issue #19, third part: a validator who does not answer is replaced. The
+// seat of an invitation that was not answered in its time is given up by the
+// first block dated after that time, and the block after it draws somebody
+// else: never the measurer, never anybody who already held a seat of this
+// measurement, the silent ones included.
+// ---------------------------------------------------------------------------
+
+BOOST_FIXTURE_TEST_CASE(a_validator_who_does_not_answer_is_replaced, ValidationSetup)
+{
+    const auto for_measured{[&](const CBlock& block, const uint256& measured) {
+        std::vector<OTransactions::CMeasurementInviteData> seats;
+        for (const auto& invitation : CoinbaseInvitations(block)) {
+            if (invitation.measurement_id == measured) seats.push_back(invitation);
+        }
+        return seats;
+    }};
+    const auto answer{[&](SpendChain& chain, const uint256& measured, const CPubKey& validator, bool yes, int64_t when) {
+        OTransactions::CMeasurementValidationData data;
+        data.measurement_id = measured;
+        data.measurement_type = OTransactions::OTxType::WATER_PRICE;
+        data.validator = validator;
+        data.validation_result = yes;
+        data.timestamp = when;
+        data.validation_notes = "source page checked";
+        BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(validator), data.GetHash(), data.signature));
+        return chain.Carry(data.ToScript());
+    }};
+
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    BOOST_REQUIRE(Submit(inviting));
+    uint256 invite_id;
+    for (const auto& invitation : CoinbaseInvitations(*inviting)) {
+        if (invitation.measurement_type == 0x02 && invitation.invited_user.GetPubKey() == m_measurer) invite_id = invitation.invite_id;
+    }
+    BOOST_REQUIRE(!invite_id.IsNull());
+
+    SpendChain chain{m_spendable, m_spendable_value};
+    const auto water{Water(invite_id, m_measurer, t0 + 100)};
+    const uint256 measured{water.GetHash()};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
+
+    // The two validators the next block seats. Neither answers.
+    const int64_t seated_at{t0 + 1200};
+    SetMockTime(seated_at);
+    const auto seating{NewBlock({}, seated_at)};
+    const auto first{for_measured(*seating, measured)};
+    BOOST_REQUIRE_EQUAL(first.size(), 2U);
+    BOOST_REQUIRE(Submit(seating));
+    const int64_t over{seated_at + OMeasurement::InvitationAnswerSeconds(first[0].measurement_type)};
+    for (const auto& seat : first) BOOST_REQUIRE_EQUAL(OMeasurement::g_measurement_db->ReadInvite(seat.invite_id)->expires_at, over);
+
+    // At the last second of their time they still hold their seats: nobody else is asked.
+    SetMockTime(over);
+    const auto last_second{NewBlock({}, over)};
+    BOOST_CHECK(for_measured(*last_second, measured).empty());
+    BOOST_REQUIRE(Submit(last_second));
+    const auto before{StateHashes()};
+
+    // The first block dated after their time. It was built from the state of the
+    // block before, at the last second: it invites nobody for this measurement yet.
+    SetMockTime(over + 1);
+    const auto after_time{NewBlock({}, over + 1)};
+    BOOST_CHECK(for_measured(*after_time, measured).empty());
+    BOOST_REQUIRE(Submit(after_time));
+    const auto given_up{StateHashes()};
+
+    // The block after it draws two others.
+    SetMockTime(over + 600);
+    const auto replacing{NewBlock({}, over + 600)};
+    const auto second{for_measured(*replacing, measured)};
+    BOOST_REQUIRE_MESSAGE(second.size() == 2U, "two validators let their time pass without an answer and the next block invites "
+                                                   << second.size() << " others, not 2");
+    for (const auto& seat : second) {
+        const CPubKey user{seat.invited_user.GetPubKey()};
+        BOOST_CHECK_MESSAGE(user != m_measurer, "the measurer is drawn to replace a validator of their own measurement");
+        BOOST_CHECK_MESSAGE(user != first[0].invited_user.GetPubKey() && user != first[1].invited_user.GetPubKey(),
+                            "a validator who did not answer is drawn again for the same measurement");
+        BOOST_CHECK_EQUAL(seat.measurement_type, first[0].measurement_type);
+    }
+    BOOST_CHECK(second[0].invited_user.GetPubKey() != second[1].invited_user.GetPubKey());
+
+    // Removing the block that gave the seats up puts them back, and the block is applied the same a second time.
+    DisconnectTip();
+    BOOST_CHECK(StateHashes() == before);
+    SetMockTime(over);
+    BOOST_CHECK(for_measured(*NewBlock({}, over), measured).empty());
+    ReconnectTip();
+    BOOST_CHECK(StateHashes() == given_up);
+
+    SetMockTime(over + 600);
+    BOOST_REQUIRE(Submit(replacing));
+    // Seated once: the following block asks nobody else.
+    SetMockTime(over + 1200);
+    BOOST_CHECK(for_measured(*NewBlock({}, over + 1200), measured).empty());
+
+    // The two who replace them say yes; one of the first two answers no, after their time: not read.
+    std::vector<CMutableTransaction> answers;
+    answers.push_back(answer(chain, measured, first[0].invited_user.GetPubKey(), /*yes=*/false, over + 1300));
+    for (const auto& seat : second) answers.push_back(answer(chain, measured, seat.invited_user.GetPubKey(), /*yes=*/true, over + 1300));
+    BOOST_REQUIRE(Submit(NewBlock(answers, over + 1200)));
+    BOOST_CHECK_MESSAGE(Record(measured).is_validated, "the two validators who replaced the silent ones said yes and the measurement does not count");
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 2U);
+    BOOST_CHECK_MESSAGE(Record(measured).validators_against.empty(), "the answer of a validator whose time is over is read");
+    SetMockTime(over + 1800);
+    BOOST_CHECK(for_measured(*NewBlock({}, over + 1800), measured).empty());
+}
+
 BOOST_AUTO_TEST_SUITE_END()
