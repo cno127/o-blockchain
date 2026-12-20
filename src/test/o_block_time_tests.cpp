@@ -1987,6 +1987,42 @@ BOOST_FIXTURE_TEST_CASE(an_average_reads_only_the_measurements_that_count, Valid
     BOOST_CHECK_EQUAL(system.GetAverageWaterPriceWithConfidenceAt("USD", 7, t0 + 600)->measurement_count, 1);
 }
 
+// An exchange rate goes the same way: stored without counting, two validators, a third when they disagree.
+BOOST_FIXTURE_TEST_CASE(an_exchange_rate_waits_for_its_validators_too, ValidationSetup)
+{
+    OMeasurement::MeasurementInvite invite;
+    invite.invite_id = uint256{90};
+    invite.invited_user = m_measurer;
+    invite.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
+    invite.currency_code = "USD";
+    invite.created_at = t0;
+    invite.expires_at = t0 + DAY;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_measurer;
+    rate.timestamp = t0;
+    rate.invite_id = invite.invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    BOOST_REQUIRE(OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, t0));
+    const uint256 measured{rate.GetHash()};
+    BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadExchangeRate(measured)->is_validated, "an exchange rate counts the moment it is stored");
+    BOOST_CHECK_EQUAL(Drawn(measured, t0).size(), 2U);
+
+    const auto type{OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION};
+    Seat(measured, m_v1, 1, t0 + DAY, type);
+    Seat(measured, m_v2, 2, t0 + DAY, type);
+    BOOST_CHECK(Drawn(measured, t0).empty());
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/false, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    const auto drawn{Drawn(measured, t0 + 600)};
+    BOOST_REQUIRE_MESSAGE(drawn.size() == 1, "the two validators of an exchange rate disagree and the block draws " << drawn.size() << " more, not 1");
+    BOOST_CHECK(drawn[0] != m_measurer && drawn[0] != m_v1 && drawn[0] != m_v2);
+}
+
 // The whole way, through blocks: a block invites the measurer, the measurement
 // is stored and does not count, the next block invites two validators, their
 // answers arrive in a block and the measurement counts. The block that carried
