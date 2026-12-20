@@ -2280,4 +2280,28 @@ BOOST_FIXTURE_TEST_CASE(a_measurement_nobody_answers_for_is_given_up, Validation
     BOOST_CHECK(!Record(measured).is_validated);
 }
 
+BOOST_FIXTURE_TEST_CASE(the_last_invitation_of_a_measurement_is_the_eighth, ValidationSetup)
+{
+    BOOST_CHECK_EQUAL(OMeasurement::VALIDATION_INVITATIONS_MAX_PER_MEASUREMENT, 8);
+    for (int i = 0; i < 8; ++i) AddUser("validation_test_one_by_one_" + std::to_string(i), 4000000000);
+    const uint256 measured{Measured()};
+    // One validator says yes; the other seat is given to one silent person after another.
+    Seat(measured, m_v1, 1, t0 + DAY);
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    Seat(measured, m_v2, 2, t0 + DAY);
+    int given{2};
+    int64_t now{t0 + DAY + 1};
+    BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(now), 1);
+    while (given < 8) {
+        const auto drawn{Drawn(measured, now)};
+        BOOST_REQUIRE_MESSAGE(drawn.size() == 1, "after " << given << " invitations the block draws " << drawn.size() << " for the seat that is free, not 1");
+        Seat(measured, drawn[0], ++given, now + DAY);
+        now += DAY + 1;
+        BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(now), 1);
+    }
+    BOOST_CHECK_MESSAGE(Drawn(measured, now).empty(), "a ninth invitation is drawn for one measurement");
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
