@@ -103,6 +103,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             w.price = water_price;
             w.price_per_liter = water_price;
             w.timestamp = when;
+            w.is_validated = true; // a measurement that counts
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
             OMeasurement::ExchangeRateMeasurement e;
             e.measurement_id = uint256{m_next_id++};
@@ -110,6 +111,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             e.to_currency = "USD";
             e.exchange_rate = rate;
             e.timestamp = when;
+            e.is_validated = true; // a measurement that counts
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
         }
     }
@@ -126,6 +128,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             w.price = water_price;
             w.price_per_liter = water_price;
             w.timestamp = when;
+            w.is_validated = true; // a measurement that counts
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
         }
         for (int i = 0; i < rates; ++i) {
@@ -135,6 +138,7 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             e.to_currency = "USD";
             e.exchange_rate = rate;
             e.timestamp = when;
+            e.is_validated = true; // a measurement that counts
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
         }
     }
@@ -151,7 +155,8 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             w.invite_id = uint256{m_next_id++};
             w.proof_type = "url";
             w.proof_data = "https://example.org/water-1l";
-            const auto water{OConsensus::WaterPriceRecordFromTx(w, /*height=*/1, /*block_time=*/w.timestamp)};
+            auto water{OConsensus::WaterPriceRecordFromTx(w, /*height=*/1, /*block_time=*/w.timestamp)};
+            water.is_validated = true; // as after its validations
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(water.measurement_id, water));
             OTransactions::CExchangeRateMeasurementData e;
             e.from_currency = "OUSD";
@@ -160,7 +165,8 @@ struct OMonetaryStateSetup : public RegTestingSetup {
             e.timestamp = when - i;
             e.invite_id = uint256{m_next_id++};
             e.proof_data = "https://example.org/ousd-usd";
-            const auto rate{OConsensus::ExchangeRateRecordFromTx(e, /*height=*/1, /*block_time=*/e.timestamp)};
+            auto rate{OConsensus::ExchangeRateRecordFromTx(e, /*height=*/1, /*block_time=*/e.timestamp)};
+            rate.is_validated = true; // as after its validations
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.measurement_id, rate));
         }
     }
@@ -514,6 +520,7 @@ BOOST_AUTO_TEST_CASE(the_statuses_a_block_changes_are_noted_in_its_journal_toget
         w.price = 1'200'000;
         w.price_per_liter = 1'200'000;
         w.timestamp = TipTime() - 10;
+        w.is_validated = true; // a measurement that counts
         BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
         OMeasurement::ExchangeRateMeasurement e;
         e.measurement_id = uint256{m_next_id++};
@@ -521,6 +528,7 @@ BOOST_AUTO_TEST_CASE(the_statuses_a_block_changes_are_noted_in_its_journal_toget
         e.to_currency = "EUR";
         e.exchange_rate = 1.2;
         e.timestamp = TipTime() - 10;
+        e.is_validated = true; // a measurement that counts
         BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(e.measurement_id, e));
     }
     BOOST_REQUIRE(!g_stabilization_mining.GetStabilityStatus("OUSD").has_value());

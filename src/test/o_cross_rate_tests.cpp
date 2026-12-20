@@ -70,6 +70,7 @@ struct OCrossRateSetup : public BasicTestingSetup {
             w.price = hundredths;
             w.price_per_liter = hundredths;
             w.timestamp = when;
+            w.is_validated = true; // a measurement that counts
             BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(w.measurement_id, w));
         }
     }

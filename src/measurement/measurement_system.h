@@ -120,7 +120,8 @@ struct WaterPriceMeasurement {
     int64_t timestamp;               // Unix timestamp
     int block_height;                // Block height when submitted
     bool is_validated;               // Whether validated by other users
-    std::vector<CPubKey> validators; // Users who validated this measurement
+    std::vector<CPubKey> validators; // The invited validators who said yes
+    std::vector<CPubKey> validators_against; // The invited validators who said no
     double confidence_score;         // Confidence score (0.0 to 1.0)
     uint256 invite_id;               // Invitation that prompted this measurement
     MeasurementSource source;        // Source type (user/bot, online/offline)
@@ -144,7 +145,7 @@ struct WaterPriceMeasurement {
                   volume_int, obj.volume_unit, obj.price_per_liter, obj.volume_microliters,
                   obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp, obj.block_height,
                   obj.is_validated, obj.validators, confidence_int, obj.invite_id,
-                  source_val, obj.auto_validation);
+                  source_val, obj.auto_validation, obj.validators_against);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.volume = static_cast<double>(volume_int) / 1000000.0);
@@ -168,7 +169,8 @@ struct ExchangeRateMeasurement {
     int64_t timestamp;               // Unix timestamp
     int block_height;                // Block height when submitted
     bool is_validated;               // Whether validated
-    std::vector<CPubKey> validators; // Validators
+    std::vector<CPubKey> validators; // The invited validators who said yes
+    std::vector<CPubKey> validators_against; // The invited validators who said no
     uint256 invite_id;               // Invitation ID
     MeasurementSource source;        // Source type (user/bot, online/offline)
     AutomatedValidationInfo auto_validation; // Automated validation results
@@ -188,7 +190,7 @@ struct ExchangeRateMeasurement {
         READWRITE(obj.measurement_id, obj.submitter, obj.from_currency, obj.to_currency,
                   exchange_rate_int, obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp,
                   obj.block_height, obj.is_validated, obj.validators, obj.invite_id,
-                  source_val, obj.auto_validation);
+                  source_val, obj.auto_validation, obj.validators_against);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.source = static_cast<MeasurementSource>(source_val));
@@ -202,6 +204,33 @@ struct ExchangeRateMeasurement {
  *  15 December 2026: two, a third when the two disagree). As many validators
  *  are drawn and invited by the block for each measurement that waits. */
 inline constexpr int VALIDATORS_PER_MEASUREMENT{2};
+
+/** The most validators one measurement is given: the two, and a third when
+ *  they disagree. */
+inline constexpr int VALIDATORS_MAX_PER_MEASUREMENT{3};
+
+/** A measurement counts once as many validators said yes as
+ *  VALIDATORS_PER_MEASUREMENT: both of the two, or two of the three. */
+constexpr bool ValidationAccepts(size_t yes, size_t /*no*/)
+{
+    return yes >= static_cast<size_t>(VALIDATORS_PER_MEASUREMENT);
+}
+
+/** It is refused, for good, once as many said no. */
+constexpr bool ValidationRefuses(size_t /*yes*/, size_t no)
+{
+    return no >= static_cast<size_t>(VALIDATORS_PER_MEASUREMENT);
+}
+
+/** How many invitations to validate a measurement calls for, from the answers
+ *  it has: two; a third when one said yes and one said no; none once it is
+ *  decided. A validator who has not answered holds their seat: silence is not
+ *  a disagreement. */
+constexpr int ValidationSeatsNeeded(size_t yes, size_t no)
+{
+    if (ValidationAccepts(yes, no) || ValidationRefuses(yes, no)) return 0;
+    return (yes > 0 && no > 0) ? VALIDATORS_MAX_PER_MEASUREMENT : VALIDATORS_PER_MEASUREMENT;
+}
 
 /** The kinds of invitation that ask to validate a measurement. */
 constexpr bool IsValidationInviteType(MeasurementType type)
@@ -410,7 +439,6 @@ namespace Config {
     static constexpr int WATER_AVERAGE_TIME_LAPSE = 30;              // Days for water price average
     static constexpr int EXCHANGE_AVERAGE_TIME_LAPSE = 7;            // Days for exchange rate average
     static constexpr int INVITE_EXPIRATION_DAYS = 3;                 // The hand command 'createinvites' only (nothing it makes reaches the chain); on the chain: INVITE_ANSWER_SECONDS_*
-    static constexpr int MIN_VALIDATORS_REQUIRED = 3;                // Minimum validators for confidence
     static constexpr double GAUSSIAN_STD_THRESHOLD = 2.0;            // Standard deviations for outliers
     
     // Statistical significance requirements

@@ -154,7 +154,12 @@ public:
         std::string o_currency;      //!< "OUSD"
         bool offline{false};         //!< an offline measurement: its validators have the offline time to answer
         std::vector<CPubKey> seated; //!< the people already invited to validate it
+        int seats_needed{VALIDATORS_PER_MEASUREMENT}; //!< how many invitations its answers so far call for (ValidationSeatsNeeded)
     };
+
+    /** The invitation that seats `user` as a validator of this measurement, if
+     *  a block drew one. Only its holder is read as a validator. */
+    std::optional<MeasurementInvite> ReadValidationSeat(const uint256& measurement_id, const CPubKey& user) const;
 
     /** The measurements that wait for validators, the one that has waited
      *  longest first (by the date of the measurement, then by its id), until
