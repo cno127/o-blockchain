@@ -139,13 +139,14 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
     measurement_db.ForEachAwaitingValidators([&](const CMeasurementDB::AwaitingValidation& waiting) {
         const int room{MAX_INVITATIONS_PER_BLOCK - static_cast<int>(invitations.size())};
         if (room <= 0) return false;
-        // Two; one more when the two who answered disagree.
-        const int wanted{waiting.seats_needed - static_cast<int>(waiting.seated.size())};
+        // Two; one more when the two who answered disagree. A seat whose holder
+        // let their time pass is not held: somebody else is drawn for it.
+        const int wanted{waiting.seats_needed - waiting.held};
         if (wanted <= 0) return true;
         // The same pool as the measurers of the currency, and the same minimum.
         const auto pool{pools.find(waiting.o_currency)};
         if (!HasFiat(waiting.o_currency) || pool == pools.end() || pool->second.size() < smallest_pool) return true;
-        // Never the measurer, and nobody who already holds a seat of this measurement.
+        // Never the measurer, and nobody who was already given a seat of this measurement.
         std::vector<CPubKey> candidates;
         for (const CPubKey& user : pool->second) {
             if (user == waiting.measurer) continue;

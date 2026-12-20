@@ -89,17 +89,43 @@ std::vector<uint256> SeatsOf(CDBWrapper& db, const uint256& measurement_id, cons
     return seats;
 }
 
+//! One key per seat that is held and not answered, in the order of the end of its time.
+RangeKey SeatEndKey(const MeasurementInvite& invite, const uint256& id) { return RangeKey{DB_SEAT_BY_END, "", TimeKey(invite.expires_at), id}; }
+bool SeatEnds(const MeasurementInvite& invite)
+{
+    return IsValidationInviteType(invite.type) && !invite.measurement_id.IsNull() && !invite.is_used && !invite.is_expired;
+}
+
+//! The seats of a measurement: how many it was ever given, how many are held.
+struct SeatCount {
+    size_t given{0};
+    size_t held{0};
+};
+SeatCount CountSeats(CDBWrapper& db, const uint256& measurement_id, const uint256* except = nullptr)
+{
+    SeatCount count;
+    for (const uint256& seat : SeatsOf(db, measurement_id, except)) {
+        ++count.given;
+        MeasurementInvite invite;
+        if (!db.Read(std::make_pair(DB_INVITE, seat), invite) || invite.HoldsSeat()) ++count.held;
+    }
+    return count;
+}
+
 //! A measurement waits for validators when an invited person made it (it names
 //! its invitation) and it holds fewer seats than its answers so far call for:
-//! two, three when the two disagree, none once it is decided.
+//! two, three when the two disagree, none once it is decided. A seat given up
+//! (not answered in its time) is not held. It waits no more once it was given
+//! as many seats as one measurement may have.
 template <typename Measurement>
-bool Waits(const Measurement& m, size_t seats)
+bool Waits(const Measurement& m, const SeatCount& seats)
 {
-    return !m.invite_id.IsNull() && seats < static_cast<size_t>(ValidationSeatsNeeded(m.validators.size(), m.validators_against.size()));
+    return !m.invite_id.IsNull() && seats.given < static_cast<size_t>(VALIDATION_INVITATIONS_MAX_PER_MEASUREMENT) &&
+           seats.held < static_cast<size_t>(ValidationSeatsNeeded(m.validators.size(), m.validators_against.size()));
 }
 
 //! After a seat of a measurement was taken or freed: does it wait?
-void RefreshWaiting(CDBWrapper& db, CDBBatch& batch, const MeasurementInvite& seat, size_t seats)
+void RefreshWaiting(CDBWrapper& db, CDBBatch& batch, const MeasurementInvite& seat, const SeatCount& seats)
 {
     if (seat.type == MeasurementType::ONLINE_EXCHANGE_VALIDATION) {
         ExchangeRateMeasurement m;
@@ -133,7 +159,7 @@ void PutWater(CDBWrapper& db, CDBBatch& batch, const uint256& id, const WaterPri
     }
     batch.Write(std::make_pair(DB_WATER_PRICE, id), m);
     batch.Write(WaterKey(m, id), uint8_t{1});
-    if (Waits(m, SeatsOf(db, id).size())) batch.Write(WaitingKey(m.timestamp, id), WAITING_WATER);
+    if (Waits(m, CountSeats(db, id))) batch.Write(WaitingKey(m.timestamp, id), WAITING_WATER);
 }
 
 void DropWater(CDBWrapper& db, CDBBatch& batch, const uint256& id)
@@ -155,7 +181,7 @@ void PutRate(CDBWrapper& db, CDBBatch& batch, const uint256& id, const ExchangeR
     }
     batch.Write(std::make_pair(DB_EXCHANGE_RATE, id), m);
     batch.Write(RateKey(m, id), uint8_t{1});
-    if (Waits(m, SeatsOf(db, id).size())) batch.Write(WaitingKey(m.timestamp, id), WAITING_RATE);
+    if (Waits(m, CountSeats(db, id))) batch.Write(WaitingKey(m.timestamp, id), WAITING_RATE);
 }
 
 void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
@@ -208,6 +234,7 @@ void PutInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id, const Measure
         batch.Erase(InviteKey(old, id));
         batch.Erase(OpenInviteKey(old, id));
         if (IsValidationInviteType(old.type)) batch.Erase(SeatKeyOf(old.measurement_id, id));
+        if (SeatEnds(old)) batch.Erase(SeatEndKey(old, id));
     }
     batch.Write(std::make_pair(DB_INVITE, id), invite);
     batch.Write(InviteKey(invite, id), uint8_t{1});
@@ -215,7 +242,11 @@ void PutInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id, const Measure
     // An invitation to validate takes a seat of its measurement.
     if (IsValidationInviteType(invite.type) && !invite.measurement_id.IsNull()) {
         batch.Write(SeatKeyOf(invite.measurement_id, id), uint8_t{1});
-        RefreshWaiting(db, batch, invite, SeatsOf(db, invite.measurement_id, &id).size() + 1);
+        if (SeatEnds(invite)) batch.Write(SeatEndKey(invite, id), uint8_t{1});
+        SeatCount seats{CountSeats(db, invite.measurement_id, &id)};
+        ++seats.given;
+        if (invite.HoldsSeat()) ++seats.held;
+        RefreshWaiting(db, batch, invite, seats);
     }
 }
 
@@ -228,7 +259,8 @@ void DropInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id)
         // The seat is free again: the measurement may wait once more.
         if (IsValidationInviteType(old.type) && !old.measurement_id.IsNull()) {
             batch.Erase(SeatKeyOf(old.measurement_id, id));
-            RefreshWaiting(db, batch, old, SeatsOf(db, old.measurement_id, &id).size());
+            if (SeatEnds(old)) batch.Erase(SeatEndKey(old, id));
+            RefreshWaiting(db, batch, old, CountSeats(db, old.measurement_id, &id));
         }
     }
     batch.Erase(std::make_pair(DB_INVITE, id));
@@ -603,10 +635,27 @@ void CMeasurementDB::ForEachAwaitingValidators(const std::function<bool(const Aw
         }
         for (const uint256& seat : SeatsOf(*m_db, key.id)) {
             MeasurementInvite invite;
-            if (m_db->Read(std::make_pair(DB_INVITE, seat), invite)) waiting.seated.push_back(invite.invited_user);
+            if (!m_db->Read(std::make_pair(DB_INVITE, seat), invite)) continue;
+            waiting.seated.push_back(invite.invited_user);
+            if (invite.HoldsSeat()) ++waiting.held;
         }
         if (!visit(waiting)) break;
     }
+}
+
+std::vector<uint256> CMeasurementDB::SilentValidationSeats(int64_t block_time) const
+{
+    LOCK(m_db_mutex);
+    std::vector<uint256> seats;
+    const uint64_t end{TimeKey(block_time)};
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(RangeKey{DB_SEAT_BY_END, "", 0, uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        // The same edge as the answer: one that arrives at the last second of its time is read.
+        if (!iterator->GetKey(key) || key.prefix != DB_SEAT_BY_END || key.time >= end) break;
+        seats.push_back(key.id);
+    }
+    return seats;
 }
 
 std::optional<MeasurementInvite> CMeasurementDB::ReadValidationSeat(const uint256& measurement_id, const CPubKey& user) const

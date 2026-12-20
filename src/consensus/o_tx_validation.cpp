@@ -71,6 +71,27 @@ void NoteOBlockRecords(const CBlock& block)
     }
 }
 
+void NoteSilentSeats(int64_t block_time)
+{
+    if (!OMeasurement::g_measurement_db) return;
+    for (const uint256& seat : OMeasurement::g_measurement_db->SilentValidationSeats(block_time)) OJournalInvite(seat);
+}
+
+int ReleaseSilentSeats(int64_t block_time)
+{
+    if (!OMeasurement::g_measurement_db) return 0;
+    int released{0};
+    for (const uint256& seat : OMeasurement::g_measurement_db->SilentValidationSeats(block_time)) {
+        auto invite{OMeasurement::g_measurement_db->ReadInvite(seat)};
+        if (!invite.has_value() || invite->is_used || invite->is_expired || invite->expires_at >= block_time) continue;
+        OJournalInvite(seat);
+        invite->is_expired = true;
+        if (OMeasurement::g_measurement_db->WriteInvite(seat, *invite)) ++released;
+    }
+    if (released > 0) LogPrintf("O Validation: %d validators did not answer in their time; their seats are free\n", released);
+    return released;
+}
+
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
     if (!pindex) {
         LogPrintf("O Validation: Invalid block index\n");

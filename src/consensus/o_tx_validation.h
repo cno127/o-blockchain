@@ -41,6 +41,16 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex);
  *  leaves an entry that puts back what is already there. */
 void NoteOBlockRecords(const CBlock& block);
 
+/** Issue #19, a validator who does not answer is replaced. The seats that were
+ *  not answered and whose time ended before the time of the block are given up
+ *  (is_expired written on the invitation), before the block's own messages are
+ *  read: the measurement waits again and the next block draws somebody else.
+ *  An answer in this same block is refused by the same comparison.
+ *  NoteSilentSeats notes them in the open journal, nothing written;
+ *  ReleaseSilentSeats writes them and says how many. */
+void NoteSilentSeats(int64_t block_time);
+int ReleaseSilentSeats(int64_t block_time);
+
 /** The record kept for a water price carried by a transaction. The price keeps
  *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
 OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time);

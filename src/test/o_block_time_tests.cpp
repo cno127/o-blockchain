@@ -2197,4 +2197,87 @@ BOOST_FIXTURE_TEST_CASE(a_validator_who_does_not_answer_is_replaced, ValidationS
     BOOST_CHECK(for_measured(*NewBlock({}, over + 1800), measured).empty());
 }
 
+BOOST_FIXTURE_TEST_CASE(one_silent_validator_of_two_is_replaced_alone, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, /*expires=*/t0 + DAY);
+    const uint256 silent{Seat(measured, m_v2, 2, t0 + 2 * DAY)};
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    // The one who answered is never given up, whatever the date. The other, not before their own time is over.
+    BOOST_CHECK(OMeasurement::g_measurement_db->SilentValidationSeats(t0 + 2 * DAY).empty());
+    BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(t0 + 2 * DAY), 0);
+    BOOST_CHECK(Drawn(measured, t0 + 2 * DAY).empty());
+    BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(t0 + 2 * DAY + 1), 1);
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(silent)->is_expired);
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{201})->is_expired);
+    // Given up once.
+    BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(t0 + 3 * DAY), 0);
+    const auto drawn{Drawn(measured, t0 + 2 * DAY + 1)};
+    BOOST_REQUIRE_MESSAGE(drawn.size() == 1, "one validator of two did not answer and the block draws " << drawn.size() << " others, not 1");
+    BOOST_CHECK(drawn[0] != m_measurer && drawn[0] != m_v1 && drawn[0] != m_v2);
+    // The silent one answers too late: not read, and their seat stays given up.
+    BOOST_CHECK(!Answer(measured, m_v2, /*yes=*/false, t0 + 2 * DAY + 2));
+    Seat(measured, drawn[0], 3, t0 + 4 * DAY);
+    BOOST_CHECK(Drawn(measured, t0 + 2 * DAY + 600).empty());
+    BOOST_CHECK(Answer(measured, drawn[0], /*yes=*/true, t0 + 2 * DAY + 600));
+    BOOST_CHECK(Record(measured).is_validated);
+    // Decided: the seat of a validator who never answered is of no use to anybody.
+    BOOST_CHECK(Drawn(measured, t0 + 9 * DAY).empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(a_disagreement_and_a_silent_third, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/false, t0 + 600));
+    Seat(measured, m_v3, 3, t0 + 2 * DAY);
+    BOOST_CHECK(Drawn(measured, t0 + 2 * DAY).empty());
+    BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(t0 + 2 * DAY + 1), 1);
+    // The third did not answer: one other is drawn, the last person of the pool who had no seat.
+    const auto drawn{Drawn(measured, t0 + 2 * DAY + 1)};
+    BOOST_REQUIRE_EQUAL(drawn.size(), 1U);
+    BOOST_CHECK(drawn[0] == m_stranger);
+    Seat(measured, drawn[0], 4, t0 + 4 * DAY);
+    BOOST_CHECK(Answer(measured, drawn[0], /*yes=*/false, t0 + 3 * DAY));
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK_EQUAL(Record(measured).validators_against.size(), 2U);
+    BOOST_CHECK(Drawn(measured, t0 + 5 * DAY).empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(a_measurement_nobody_answers_for_is_given_up, ValidationSetup)
+{
+    // Enough people for every seat one measurement may be given, and more.
+    for (int i = 0; i < OMeasurement::VALIDATION_INVITATIONS_MAX_PER_MEASUREMENT + 2; ++i) AddUser("validation_test_more_" + std::to_string(i), 4000000000);
+    const uint256 measured{Measured()};
+    const auto waits{[&] {
+        bool found{false};
+        OMeasurement::g_measurement_db->ForEachAwaitingValidators([&](const OMeasurement::CMeasurementDB::AwaitingValidation& w) {
+            found = found || w.measurement_id == measured;
+            return true;
+        });
+        return found;
+    }};
+    std::set<CPubKey> seen;
+    int given{0};
+    int64_t now{t0 + 600};
+    while (given < OMeasurement::VALIDATION_INVITATIONS_MAX_PER_MEASUREMENT) {
+        BOOST_CHECK(waits());
+        const auto drawn{Drawn(measured, now)};
+        BOOST_REQUIRE_MESSAGE(drawn.size() == 2, "after " << given << " invitations nobody answered, the block draws " << drawn.size() << ", not 2");
+        for (const CPubKey& user : drawn) {
+            BOOST_CHECK_MESSAGE(seen.insert(user).second, "somebody who let their time pass is drawn again for the same measurement");
+            Seat(measured, user, ++given, now + DAY);
+        }
+        BOOST_CHECK(!waits());
+        now += DAY + 1;
+        BOOST_CHECK_EQUAL(OConsensus::ReleaseSilentSeats(now), 2);
+    }
+    // As many invitations as one measurement may have, none answered: nobody else is asked, and it never counts.
+    BOOST_CHECK_MESSAGE(Drawn(measured, now).empty(), "a measurement nobody answers for is offered for ever");
+    BOOST_CHECK(!waits());
+    BOOST_CHECK(!Record(measured).is_validated);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

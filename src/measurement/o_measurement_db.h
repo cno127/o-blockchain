@@ -31,6 +31,7 @@ static constexpr uint8_t DB_INVITE_BY_USER = 'I';     // Index: user -> invite I
 static constexpr uint8_t DB_INVITE_BY_LANE = 'J';     // Index: kind and currency, by date -> invite IDs
 static constexpr uint8_t DB_INVITE_OPEN_BY_LANE = 'K'; // The same, for the invitations that have not served
 static constexpr uint8_t DB_VALIDATION_SEAT = 'S';     // Index: measurement, invitation to validate it
+static constexpr uint8_t DB_SEAT_BY_END = 'X';         // Index: the seats held and not answered, by the end of their time
 static constexpr uint8_t DB_AWAITING_VALIDATORS = 'V'; // Index: the measurements that wait for validators, by date
 static constexpr uint8_t DB_MEASUREMENT_STATS = 's';  // Statistics
 static constexpr uint8_t DB_MEASUREMENT_VERSION = 'v'; // Database version
@@ -153,13 +154,20 @@ public:
         CPubKey measurer;
         std::string o_currency;      //!< "OUSD"
         bool offline{false};         //!< an offline measurement: its validators have the offline time to answer
-        std::vector<CPubKey> seated; //!< the people already invited to validate it
+        std::vector<CPubKey> seated; //!< the people already invited to validate it, those who let their time pass included
+        int held{0};                 //!< how many of them hold their seat: they answered, or their time is not over
         int seats_needed{VALIDATORS_PER_MEASUREMENT}; //!< how many invitations its answers so far call for (ValidationSeatsNeeded)
     };
 
     /** The invitation that seats `user` as a validator of this measurement, if
      *  a block drew one. Only its holder is read as a validator. */
     std::optional<MeasurementInvite> ReadValidationSeat(const uint256& measurement_id, const CPubKey& user) const;
+
+    /** The invitations to validate that hold a seat, were not answered, and
+     *  whose time to answer ended before `block_time`: the earliest end first,
+     *  then by id. Read from one small index (end of the time, invitation)
+     *  kept by every write and erase of an invitation: no record is read. */
+    std::vector<uint256> SilentValidationSeats(int64_t block_time) const;
 
     /** The measurements that wait for validators, the one that has waited
      *  longest first (by the date of the measurement, then by its id), until
