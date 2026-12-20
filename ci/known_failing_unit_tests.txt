@@ -45,7 +45,6 @@ miner_tests
 net_peer_connection_tests
 orphanage_tests
 rpc_tests
-testnet4_miner_tests
 validation_flush_tests
 validation_tests
 wallet_transaction_tests

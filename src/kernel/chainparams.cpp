@@ -439,16 +439,17 @@ public:
         const CScript testnet4_genesis_script = CScript() << "000000000000000000000000000000000000000000000000000000000000000000"_hex << OP_CHECKSIG;
         genesis = CreateGenesisBlock(testnet4_genesis_msg,
                 testnet4_genesis_script,
-                1714777860,
-                393743547,
+                1714777862,
+                155326375,
                 0x1d00ffff,
                 1,
                 700 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        // O Blockchain: Commented out Bitcoin genesis assertions for testing
-        // TODO: Generate proper O Blockchain genesis block
-        // assert(consensus.hashGenesisBlock == uint256{"00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043"});
-        // assert(genesis.hashMerkleRoot == uint256{"7aa0a7ae1e223414cb807e40cd57e667b718e42aaf9306db9102fe28912b7b4e"});
+        // O Blockchain: the reward of 700 coins makes this a different block from Bitcoin's testnet4
+        // genesis, so it carries its own nonce, found for the unchanged difficulty 0x1d00ffff.
+        // No nonce fits at Bitcoin's time 1714777860 or one second later, hence the time 1714777862.
+        assert(consensus.hashGenesisBlock == uint256{"00000000b24630e60f60333d35fa542ad3c020e804ee3365c042cd410785e52b"});
+        assert(genesis.hashMerkleRoot == uint256{"890770ce2b1c611aa251f110be91912548764a7314ad8f23e80c2055dfeb6dd3"});
 
         vFixedSeeds.clear();
         vSeeds.clear();
