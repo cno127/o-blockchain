@@ -353,7 +353,10 @@ bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
         // noted, and the journal stored, right before it is written.
         OJournalNoteAhead();
         NoteOBlockRecords(block);
+        NoteSilentSeats(pindex->GetBlockTime());
         OJournalStoreNoted();
+        // The seats of the validators who did not answer in their time, before the block's own answers are read.
+        ReleaseSilentSeats(pindex->GetBlockTime());
         // A transaction the O rules do not accept is skipped: that is not a failure.
         ProcessOTransactions(block, pindex);
         // Issue #5: the stability state changes here and nowhere else. It is

@@ -232,6 +232,12 @@ constexpr int ValidationSeatsNeeded(size_t yes, size_t no)
     return (yes > 0 && no > 0) ? VALIDATORS_MAX_PER_MEASUREMENT : VALIDATORS_PER_MEASUREMENT;
 }
 
+/** How many invitations to validate one measurement may receive in all, the
+ *  first two included: once it has had that many and is still not decided, no
+ *  one else is asked and it never counts. Without a limit a measurement nobody
+ *  answers for would be offered again for ever. */
+inline constexpr int VALIDATION_INVITATIONS_MAX_PER_MEASUREMENT{8};
+
 /** The kinds of invitation that ask to validate a measurement. */
 constexpr bool IsValidationInviteType(MeasurementType type)
 {
@@ -252,6 +258,11 @@ struct MeasurementInvite {
     int block_height;                // Block height when created
     
     uint256 measurement_id;          // The measurement to validate (an invitation to validate only; written for those kinds only)
+
+    /** An invitation to validate holds a seat of its measurement until it is
+     *  given up: not answered, and its time over at a block (is_expired is
+     *  written by that block, never by the clock). An answered one holds it for good. */
+    bool HoldsSeat() const { return is_used || !is_expired; }
 
     MeasurementInvite()
         : invite_id(), invited_user(), type(MeasurementType::WATER_PRICE),
