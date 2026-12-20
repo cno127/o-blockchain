@@ -49,6 +49,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 
 #include <cmath>
 #include <memory>
@@ -1501,6 +1502,87 @@ BOOST_AUTO_TEST_CASE(a_block_invites_nobody_when_the_invitations_out_cover_what_
     // Every node agrees: the block built with 400 out is refused now that 399 are, the one built now is accepted.
     BOOST_CHECK_MESSAGE(!Submit(block), "a block without the invitation that is wanted was accepted");
     BOOST_CHECK(Submit(NewBlock({}, t + 600)));
+}
+
+// Validators through the blocks of a chain (issue #19): the block after a
+// measurement carries the invitations of its two validators, a node stores
+// them as the seats of that measurement, and the next block carries none.
+BOOST_AUTO_TEST_CASE(the_block_after_a_measurement_invites_its_two_validators)
+{
+    const CPubKey second{AddUser("validator_test_user_2", /*expires=*/4000000000)};
+    const CPubKey third{AddUser("validator_test_user_3", /*expires=*/4000000000)};
+    SpendChain chain{m_spendable, m_spendable_value};
+    const auto validations{[&](const CBlock& block) {
+        std::vector<OTransactions::CMeasurementInviteData> found;
+        for (const auto& i : CoinbaseInvitations(block)) {
+            if (OTransactions::IsValidationInviteKind(i.measurement_type)) found.push_back(i);
+        }
+        return found;
+    }};
+    const int64_t t0{TipTime() + 600};
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    BOOST_CHECK(validations(*inviting).empty());
+    uint256 invite_id;
+    for (const auto& i : CoinbaseInvitations(*inviting)) {
+        if (i.measurement_type == 0x02 && i.invited_user.GetPubKey() == m_user) invite_id = i.invite_id;
+    }
+    BOOST_REQUIRE(!invite_id.IsNull());
+    BOOST_REQUIRE(Submit(inviting));
+
+    // The user answers with an online measurement.
+    const auto water{Water(invite_id, m_user, t0 + 100)};
+    SetMockTime(t0 + 600);
+    const auto measuring{NewBlock({chain.Carry(water.ToScript())}, t0 + 600)};
+    BOOST_CHECK(validations(*measuring).empty());
+    BOOST_REQUIRE(Submit(measuring));
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->ReadWaterPrice(water.GetHash()).has_value());
+    const auto waiting{StateHashes()};
+
+    // The block after: its two validators, first in the reward transaction, never the measurer.
+    SetMockTime(t0 + 1200);
+    const auto seating{NewBlock({}, t0 + 1200)};
+    const auto all{CoinbaseInvitations(*seating)};
+    const auto seats{validations(*seating)};
+    BOOST_REQUIRE_MESSAGE(seats.size() == 2, seats.size() << " invitations to validate in the block after the measurement, not 2");
+    BOOST_CHECK(OTransactions::IsValidationInviteKind(all[0].measurement_type) && OTransactions::IsValidationInviteKind(all[1].measurement_type));
+    std::set<CPubKey> drawn;
+    for (const auto& seat : seats) {
+        BOOST_CHECK_EQUAL(seat.measurement_type, OTransactions::INVITE_KIND_VALIDATE_WATER_ONLINE);
+        BOOST_CHECK(seat.measurement_id == water.GetHash());
+        drawn.insert(seat.invited_user.GetPubKey());
+    }
+    BOOST_CHECK((drawn == std::set<CPubKey>{second, third}));
+    BOOST_REQUIRE(Submit(seating));
+    BOOST_REQUIRE_EQUAL(Height(), 104);
+
+    // Stored as the seats of the measurement: 24 hours from the block that carries them.
+    for (const auto& seat : seats) {
+        const auto record{OMeasurement::g_measurement_db->ReadInvite(seat.invite_id)};
+        BOOST_REQUIRE_MESSAGE(record.has_value(), "an invitation to validate carried by a block is not stored");
+        BOOST_CHECK(record->type == OMeasurement::MeasurementType::ONLINE_WATER_PRICE_VALIDATION);
+        BOOST_CHECK(record->measurement_id == water.GetHash());
+        BOOST_CHECK(record->invited_user == seat.invited_user.GetPubKey());
+        BOOST_CHECK_EQUAL(record->created_at, t0 + 1200);
+        BOOST_CHECK_EQUAL(record->expires_at, t0 + 1200 + 24 * HOUR);
+        BOOST_CHECK(!record->is_used);
+    }
+    const auto seated{StateHashes()};
+
+    // That block leaves the chain: the seats go with it and the measurement waits again. It comes back: the same state.
+    DisconnectTip();
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(seats[0].invite_id).has_value());
+    BOOST_CHECK(StateHashes().second == waiting.second);
+    BOOST_CHECK_EQUAL(validations(*NewBlock({}, t0 + 1200)).size(), 2U);
+    ReconnectTip();
+    BOOST_CHECK(StateHashes() == seated);
+
+    // The next block: the measurement holds its seats, nobody else is invited to validate it.
+    SetMockTime(t0 + 1800);
+    const auto after{NewBlock({}, t0 + 1800)};
+    BOOST_CHECK(validations(*after).empty());
+    BOOST_REQUIRE(Submit(after));
+    BOOST_CHECK_EQUAL(Height(), 105);
 }
 
 // On a chain whose minimum pool is 3 (the option of the local network): the

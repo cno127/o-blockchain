@@ -13,6 +13,7 @@
 #include <tinyformat.h>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -29,6 +30,19 @@ int KindOrder(MeasurementType type) { return type == MeasurementType::WATER_PRIC
 //! An O currency with a national currency: "OUSD" measures "USD".
 bool HasFiat(const std::string& o_currency) { return o_currency.size() == 4 && o_currency[0] == 'O'; }
 } // namespace
+
+uint256 ValidatorDrawSeed(const uint256& previous_block_hash, const uint256& measurement_id, int height)
+{
+    HashWriter seed{};
+    seed << std::string{"O/validator-draw/1"} << previous_block_hash << measurement_id << height;
+    return seed.GetSHA256();
+}
+
+int64_t InvitationAnswerSeconds(uint8_t kind)
+{
+    const bool online_validation{kind == OTransactions::INVITE_KIND_VALIDATE_WATER_ONLINE || kind == OTransactions::INVITE_KIND_VALIDATE_RATE_ONLINE};
+    return online_validation ? INVITE_ANSWER_SECONDS_ONLINE : INVITE_ANSWER_SECONDS_OFFLINE;
+}
 
 int InvitationsWanted(int measurements_in_window, int settled_invitations, int settled_served)
 {
@@ -51,9 +65,13 @@ int InvitationsWanted(int measurements_in_window, int settled_invitations, int s
 
 std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
                                                                         const uint256& previous_block_hash,
-                                                                        int64_t previous_block_time, int height)
+                                                                        int64_t previous_block_time, int height,
+                                                                        int already_in_block)
 {
     std::vector<OTransactions::CMeasurementInviteData> invitations;
+    // What the block already carries (the invitations to validate) is taken from its number.
+    const int room{MAX_INVITATIONS_PER_BLOCK - std::max(already_in_block, 0)};
+    if (room <= 0) return invitations;
     // Only what can be measured, and one draw per currency and kind.
     draws.erase(std::remove_if(draws.begin(), draws.end(), [](const InvitationDraw& draw) {
                     return !HasFiat(draw.o_currency) || draw.pool.empty() ||
@@ -78,11 +96,11 @@ std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vec
         if (asked.back() > 0) ++asking;
     }
     if (asking == 0) return invitations;
-    const int per_draw{std::min(INVITATIONS_PER_DRAW, std::max(1, MAX_INVITATIONS_PER_BLOCK / asking))};
+    const int per_draw{std::min(INVITATIONS_PER_DRAW, std::max(1, room / asking))};
 
     for (size_t i = 0; i < draws.size(); ++i) {
         // More draws than the block's number: one each, until it is reached.
-        if (static_cast<int>(invitations.size()) >= MAX_INVITATIONS_PER_BLOCK) break;
+        if (static_cast<int>(invitations.size()) >= room) break;
         const int count{std::min(asked[i], per_draw)};
         if (count <= 0) continue;
         const InvitationDraw& draw{draws[i]};
@@ -113,12 +131,56 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
                                                                     int64_t previous_block_time, int height, int min_pool)
 {
     if (previous_block_time <= 0) return {};
+    const auto pools{EligibleMeasurersByCurrency(identity_db, previous_block_time)};
+    const size_t smallest_pool{static_cast<size_t>(std::max(min_pool, 1))};
+
+    // First the validators of the measurements that wait, the one that has waited longest first.
+    std::vector<OTransactions::CMeasurementInviteData> invitations;
+    measurement_db.ForEachAwaitingValidators([&](const CMeasurementDB::AwaitingValidation& waiting) {
+        const int room{MAX_INVITATIONS_PER_BLOCK - static_cast<int>(invitations.size())};
+        if (room <= 0) return false;
+        const int wanted{VALIDATORS_PER_MEASUREMENT - static_cast<int>(waiting.seated.size())};
+        if (wanted <= 0) return true;
+        // The same pool as the measurers of the currency, and the same minimum.
+        const auto pool{pools.find(waiting.o_currency)};
+        if (!HasFiat(waiting.o_currency) || pool == pools.end() || pool->second.size() < smallest_pool) return true;
+        // Never the measurer, and nobody who already holds a seat of this measurement.
+        std::vector<CPubKey> candidates;
+        for (const CPubKey& user : pool->second) {
+            if (user == waiting.measurer) continue;
+            if (std::find(waiting.seated.begin(), waiting.seated.end(), user) != waiting.seated.end()) continue;
+            candidates.push_back(user);
+        }
+        if (candidates.empty()) return true;
+        const uint256 seed{ValidatorDrawSeed(previous_block_hash, waiting.measurement_id, height)};
+        uint8_t kind{OTransactions::INVITE_KIND_VALIDATE_RATE_ONLINE};
+        if (waiting.type == MeasurementType::WATER_PRICE) {
+            kind = waiting.offline ? OTransactions::INVITE_KIND_VALIDATE_WATER_OFFLINE : OTransactions::INVITE_KIND_VALIDATE_WATER_ONLINE;
+        }
+        for (const CPubKey& user : DrawMeasurers(candidates, std::min(wanted, room), seed)) {
+            OTransactions::CMeasurementInviteData data;
+            HashWriter id{};
+            id << std::string{"O/validation-invitation/1"} << seed << user;
+            data.invite_id = id.GetSHA256();
+            data.invited_user = user;
+            data.measurement_type = kind;
+            data.measurement_id = waiting.measurement_id;
+            data.currency_code = waiting.o_currency.substr(1);
+            data.created_at = previous_block_time;
+            data.expires_at = previous_block_time + InvitationAnswerSeconds(kind);
+            data.block_height = height;
+            invitations.push_back(std::move(data));
+        }
+        return true;
+    });
+
     std::vector<InvitationDraw> draws;
+
     const int64_t from{previous_block_time - MEASUREMENT_TARGET_WINDOW_SECONDS};
-    for (auto& [o_currency, pool] : EligibleMeasurersByCurrency(identity_db, previous_block_time)) {
+    for (const auto& [o_currency, pool] : pools) {
         if (!HasFiat(o_currency) || pool.empty()) continue;
         // Too few eligible users for their measurements to mean something: nobody is invited.
-        if (pool.size() < static_cast<size_t>(std::max(min_pool, 1))) continue;
+        if (pool.size() < smallest_pool) continue;
         const std::string fiat{o_currency.substr(1)};
         // Every count is read from an index: no record is read for them.
         const auto as_int{[](size_t count) { return static_cast<int>(std::min<size_t>(count, std::numeric_limits<int>::max())); }};
@@ -138,7 +200,9 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
                              made, std::max(0, made - not_served), out});
         }
     }
-    return DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height);
+    auto to_measure{DrawBlockInvitations(std::move(draws), previous_block_hash, previous_block_time, height, static_cast<int>(invitations.size()))};
+    invitations.insert(invitations.end(), std::make_move_iterator(to_measure.begin()), std::make_move_iterator(to_measure.end()));
+    return invitations;
 }
 
 std::vector<CTxOut> InvitationOutputs(const std::vector<OTransactions::CMeasurementInviteData>& invitations)

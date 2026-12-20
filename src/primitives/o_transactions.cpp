@@ -574,7 +574,14 @@ bool CMeasurementInviteData::IsValid() const {
         return false;
     }
     
-    if (measurement_type != 0x02 && measurement_type != 0x03) {
+    if (IsValidationInviteKind(measurement_type)) {
+        // An invitation to validate names the measurement.
+        if (measurement_id.IsNull()) {
+            return false;
+        }
+    } else if (measurement_type != INVITE_KIND_WATER_PRICE && measurement_type != INVITE_KIND_EXCHANGE_RATE) {
+        return false;
+    } else if (!measurement_id.IsNull()) {
         return false;
     }
     
@@ -595,6 +602,7 @@ uint256 CMeasurementInviteData::GetHash() const {
     HashWriter ss{};
     ss << invite_id << invited_user << measurement_type << currency_code 
        << created_at << expires_at << block_height;
+    if (IsValidationInviteKind(measurement_type)) ss << measurement_id;
     return ss.GetHash();
 }
 

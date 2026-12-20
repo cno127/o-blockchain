@@ -198,6 +198,18 @@ struct ExchangeRateMeasurement {
     uint256 GetHash() const;
 };
 
+/** The validations a measurement needs before it counts (issue #19, decided
+ *  15 December 2026: two, a third when the two disagree). As many validators
+ *  are drawn and invited by the block for each measurement that waits. */
+inline constexpr int VALIDATORS_PER_MEASUREMENT{2};
+
+/** The kinds of invitation that ask to validate a measurement. */
+constexpr bool IsValidationInviteType(MeasurementType type)
+{
+    return type == MeasurementType::WATER_PRICE_OFFLINE_VALIDATION || type == MeasurementType::ONLINE_WATER_PRICE_VALIDATION ||
+           type == MeasurementType::ONLINE_EXCHANGE_VALIDATION;
+}
+
 /** Measurement Invitation Structure */
 struct MeasurementInvite {
     uint256 invite_id;
@@ -210,6 +222,8 @@ struct MeasurementInvite {
     bool is_expired;                 // Whether invite has expired
     int block_height;                // Block height when created
     
+    uint256 measurement_id;          // The measurement to validate (an invitation to validate only; written for those kinds only)
+
     MeasurementInvite()
         : invite_id(), invited_user(), type(MeasurementType::WATER_PRICE),
           currency_code(), created_at(0), expires_at(0), is_used(false),
@@ -221,6 +235,11 @@ struct MeasurementInvite {
                   obj.currency_code, obj.created_at, obj.expires_at, obj.is_used,
                   obj.is_expired, obj.block_height);
         SER_READ(obj, obj.type = static_cast<MeasurementType>(type_val));
+        if (IsValidationInviteType(static_cast<MeasurementType>(type_val))) {
+            READWRITE(obj.measurement_id);
+        } else {
+            SER_READ(obj, obj.measurement_id.SetNull());
+        }
     }
     
     bool IsValid(int64_t current_time) const;

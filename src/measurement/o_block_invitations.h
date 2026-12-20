@@ -74,6 +74,20 @@ class CIdentityUserDB;
  * for this currency and this kind. So a block sends what is wanted beyond
  * what is still out, and nothing when as many are out as are wanted.
  *
+ * Validators (issue #19, decided 15 and 16 December 2026). Validators are
+ * drawn and invited by the block as measurers are. A measurement made by an
+ * invited person waits until it holds VALIDATORS_PER_MEASUREMENT invitations
+ * to validate it. A block carries them first, before the invitations to
+ * measure, for the measurement that has waited longest first, and they count
+ * in MAX_INVITATIONS_PER_BLOCK: the draws to measure share what is left. The
+ * validators come from the eligible users of the currency of the measurement
+ * (the same pool, the same minimum), without the measurer and without the
+ * people already invited to validate it. The message says the kind (an
+ * offline water price, an online one, an exchange rate) and names the
+ * measurement. The time to answer is the measurer's: 24 hours online, 72
+ * hours offline. Reading an answer, the third validator and the replacement
+ * of a silent one are not here.
+ *
  * The figures below are settings, generous on purpose for a test network and
  * for the beginning, when blocks carry little else (13 December 2026: "for
  * testing and at the beginning we need more"). They are not decided amounts.
@@ -105,6 +119,8 @@ inline constexpr int INVITATIONS_PER_DRAW{50};
  *  of them take about a seventh of the weight of a block. */
 inline constexpr int MAX_INVITATIONS_PER_BLOCK{1000};
 inline constexpr int64_t INVITATION_OUTPUT_MAX_WEIGHT{4 * 144};
+/** An invitation to validate names its measurement: 32 bytes more. */
+inline constexpr int64_t VALIDATION_INVITATION_OUTPUT_MAX_WEIGHT{4 * 176};
 
 /** How many invitations a draw wants, before the limits of the pool, of the
  *  draw and of the block: what is missing of the day's number, divided by the
@@ -129,7 +145,17 @@ struct InvitationDraw {
  *  result does not depend on the order the draws are given in. */
 std::vector<OTransactions::CMeasurementInviteData> DrawBlockInvitations(std::vector<InvitationDraw> draws,
                                                                         const uint256& previous_block_hash,
-                                                                        int64_t previous_block_time, int height);
+                                                                        int64_t previous_block_time, int height,
+                                                                        int already_in_block = 0);
+
+/** The seed of the draw of the validators of one measurement at one block. */
+uint256 ValidatorDrawSeed(const uint256& previous_block_hash, const uint256& measurement_id, int height);
+
+/** The time to answer an invitation of this kind (the byte of the message):
+ *  24 hours for an online validation, 72 hours for everything else. An
+ *  invitation to measure has 72 hours and the measurement itself is held to 24
+ *  when it is an online one. */
+int64_t InvitationAnswerSeconds(uint8_t kind);
 
 /** The invitations of the block at `height`, from the two databases as the
  *  block before left them. `min_pool` is the minimum pool of the network. */

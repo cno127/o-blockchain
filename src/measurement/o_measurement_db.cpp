@@ -66,6 +66,58 @@ RangeKey RateKey(const ExchangeRateMeasurement& m, const uint256& id)
     return RangeKey{DB_EXCHANGE_BY_PAIR, m.from_currency + "/" + m.to_currency, TimeKey(m.timestamp), id};
 }
 
+//! One key per invitation to validate a measurement: its seats.
+using SeatKey = std::pair<uint8_t, std::pair<uint256, uint256>>;
+SeatKey SeatKeyOf(const uint256& measurement_id, const uint256& invite_id) { return {DB_VALIDATION_SEAT, {measurement_id, invite_id}}; }
+
+//! One key per measurement while it waits for validators, in the order of the dates. The value says which table it is in.
+RangeKey WaitingKey(int64_t timestamp, const uint256& id) { return RangeKey{DB_AWAITING_VALIDATORS, "", TimeKey(timestamp), id}; }
+constexpr uint8_t WAITING_WATER{0};
+constexpr uint8_t WAITING_RATE{1};
+
+//! The invitations to validate a measurement, `except` left out.
+std::vector<uint256> SeatsOf(CDBWrapper& db, const uint256& measurement_id, const uint256* except = nullptr)
+{
+    std::vector<uint256> seats;
+    std::unique_ptr<CDBIterator> iterator(db.NewIterator());
+    for (iterator->Seek(SeatKeyOf(measurement_id, uint256{})); iterator->Valid(); iterator->Next()) {
+        SeatKey key;
+        if (!iterator->GetKey(key) || key.first != DB_VALIDATION_SEAT || key.second.first != measurement_id) break;
+        if (except && key.second.second == *except) continue;
+        seats.push_back(key.second.second);
+    }
+    return seats;
+}
+
+//! A measurement waits for validators when an invited person made it (it names
+//! its invitation) and it holds fewer seats than it needs.
+bool Waits(const uint256& invite_id, size_t seats)
+{
+    return !invite_id.IsNull() && seats < static_cast<size_t>(VALIDATORS_PER_MEASUREMENT);
+}
+
+//! After a seat of a measurement was taken or freed: does it wait?
+void RefreshWaiting(CDBWrapper& db, CDBBatch& batch, const MeasurementInvite& seat, size_t seats)
+{
+    if (seat.type == MeasurementType::ONLINE_EXCHANGE_VALIDATION) {
+        ExchangeRateMeasurement m;
+        if (!db.Read(std::make_pair(DB_EXCHANGE_RATE, seat.measurement_id), m)) return;
+        if (Waits(m.invite_id, seats)) {
+            batch.Write(WaitingKey(m.timestamp, seat.measurement_id), WAITING_RATE);
+        } else {
+            batch.Erase(WaitingKey(m.timestamp, seat.measurement_id));
+        }
+    } else {
+        WaterPriceMeasurement m;
+        if (!db.Read(std::make_pair(DB_WATER_PRICE, seat.measurement_id), m)) return;
+        if (Waits(m.invite_id, seats)) {
+            batch.Write(WaitingKey(m.timestamp, seat.measurement_id), WAITING_WATER);
+        } else {
+            batch.Erase(WaitingKey(m.timestamp, seat.measurement_id));
+        }
+    }
+}
+
 //! Present once the range index covers every record.
 const std::pair<uint8_t, std::string> RANGE_INDEX_MARKER{DB_MEASUREMENT_VERSION, "range_index_1"};
 
@@ -73,30 +125,44 @@ const std::pair<uint8_t, std::string> RANGE_INDEX_MARKER{DB_MEASUREMENT_VERSION,
 void PutWater(CDBWrapper& db, CDBBatch& batch, const uint256& id, const WaterPriceMeasurement& m)
 {
     WaterPriceMeasurement old;
-    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) batch.Erase(WaterKey(old, id));
+    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) {
+        batch.Erase(WaterKey(old, id));
+        batch.Erase(WaitingKey(old.timestamp, id));
+    }
     batch.Write(std::make_pair(DB_WATER_PRICE, id), m);
     batch.Write(WaterKey(m, id), uint8_t{1});
+    if (Waits(m.invite_id, SeatsOf(db, id).size())) batch.Write(WaitingKey(m.timestamp, id), WAITING_WATER);
 }
 
 void DropWater(CDBWrapper& db, CDBBatch& batch, const uint256& id)
 {
     WaterPriceMeasurement old;
-    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) batch.Erase(WaterKey(old, id));
+    if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) {
+        batch.Erase(WaterKey(old, id));
+        batch.Erase(WaitingKey(old.timestamp, id));
+    }
     batch.Erase(std::make_pair(DB_WATER_PRICE, id));
 }
 
 void PutRate(CDBWrapper& db, CDBBatch& batch, const uint256& id, const ExchangeRateMeasurement& m)
 {
     ExchangeRateMeasurement old;
-    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) batch.Erase(RateKey(old, id));
+    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) {
+        batch.Erase(RateKey(old, id));
+        batch.Erase(WaitingKey(old.timestamp, id));
+    }
     batch.Write(std::make_pair(DB_EXCHANGE_RATE, id), m);
     batch.Write(RateKey(m, id), uint8_t{1});
+    if (Waits(m.invite_id, SeatsOf(db, id).size())) batch.Write(WaitingKey(m.timestamp, id), WAITING_RATE);
 }
 
 void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
 {
     ExchangeRateMeasurement old;
-    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) batch.Erase(RateKey(old, id));
+    if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) {
+        batch.Erase(RateKey(old, id));
+        batch.Erase(WaitingKey(old.timestamp, id));
+    }
     batch.Erase(std::make_pair(DB_EXCHANGE_RATE, id));
 }
 
@@ -139,10 +205,16 @@ void PutInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id, const Measure
     if (db.Read(std::make_pair(DB_INVITE, id), old)) {
         batch.Erase(InviteKey(old, id));
         batch.Erase(OpenInviteKey(old, id));
+        if (IsValidationInviteType(old.type)) batch.Erase(SeatKeyOf(old.measurement_id, id));
     }
     batch.Write(std::make_pair(DB_INVITE, id), invite);
     batch.Write(InviteKey(invite, id), uint8_t{1});
     if (!invite.is_used) batch.Write(OpenInviteKey(invite, id), uint8_t{1});
+    // An invitation to validate takes a seat of its measurement.
+    if (IsValidationInviteType(invite.type) && !invite.measurement_id.IsNull()) {
+        batch.Write(SeatKeyOf(invite.measurement_id, id), uint8_t{1});
+        RefreshWaiting(db, batch, invite, SeatsOf(db, invite.measurement_id, &id).size() + 1);
+    }
 }
 
 void DropInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id)
@@ -151,6 +223,11 @@ void DropInvite(CDBWrapper& db, CDBBatch& batch, const uint256& id)
     if (db.Read(std::make_pair(DB_INVITE, id), old)) {
         batch.Erase(InviteKey(old, id));
         batch.Erase(OpenInviteKey(old, id));
+        // The seat is free again: the measurement may wait once more.
+        if (IsValidationInviteType(old.type) && !old.measurement_id.IsNull()) {
+            batch.Erase(SeatKeyOf(old.measurement_id, id));
+            RefreshWaiting(db, batch, old, SeatsOf(db, old.measurement_id, &id).size());
+        }
     }
     batch.Erase(std::make_pair(DB_INVITE, id));
 }
@@ -492,6 +569,40 @@ bool CMeasurementDB::EraseInvite(const uint256& invite_id)
     DropInvite(*m_db, batch, invite_id);
     
     return m_db->WriteBatch(batch, true);
+}
+
+void CMeasurementDB::ForEachAwaitingValidators(const std::function<bool(const AwaitingValidation&)>& visit) const
+{
+    LOCK(m_db_mutex);
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(RangeKey{DB_AWAITING_VALIDATORS, "", 0, uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        if (!iterator->GetKey(key) || key.prefix != DB_AWAITING_VALIDATORS) break;
+        uint8_t table{WAITING_WATER};
+        if (!iterator->GetValue(table)) continue;
+        AwaitingValidation waiting;
+        waiting.measurement_id = key.id;
+        if (table == WAITING_RATE) {
+            ExchangeRateMeasurement m;
+            if (!m_db->Read(std::make_pair(DB_EXCHANGE_RATE, key.id), m)) continue;
+            waiting.type = MeasurementType::EXCHANGE_RATE;
+            waiting.measurer = m.submitter;
+            waiting.o_currency = m.from_currency;
+            waiting.offline = false;
+        } else {
+            WaterPriceMeasurement m;
+            if (!m_db->Read(std::make_pair(DB_WATER_PRICE, key.id), m)) continue;
+            waiting.type = MeasurementType::WATER_PRICE;
+            waiting.measurer = m.submitter;
+            waiting.o_currency = "O" + m.currency_code;
+            waiting.offline = m.source == MeasurementSource::USER_OFFLINE;
+        }
+        for (const uint256& seat : SeatsOf(*m_db, key.id)) {
+            MeasurementInvite invite;
+            if (m_db->Read(std::make_pair(DB_INVITE, seat), invite)) waiting.seated.push_back(invite.invited_user);
+        }
+        if (!visit(waiting)) break;
+    }
 }
 
 size_t CMeasurementDB::CountWaterPricesInRange(const std::string& currency, int64_t start_time, int64_t end_time) const
