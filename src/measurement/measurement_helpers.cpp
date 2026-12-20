@@ -290,28 +290,31 @@ std::optional<AverageWithConfidence> MeasurementSystem::GetAverageWaterPriceWith
     const std::string& currency, int days, int64_t current_time) const
 {
     int64_t start_time = current_time - (days * 24 * 3600);
-    
-    std::vector<WaterPriceMeasurement> measurements = 
+
+    std::vector<WaterPriceMeasurement> measurements =
         GetWaterPricesInRange(currency, start_time, current_time);
-    
-    if (measurements.empty()) {
-        return std::nullopt;
-    }
-    
+
+    // Only the measurements that count: one made by an invited person does
+    // not count before its validators said yes (issue #19).
     std::vector<double> prices;
     for (const auto& m : measurements) {
+        if (!m.is_validated) continue;
         prices.push_back(WaterPriceToFiat(m.price_per_liter));
     }
-    
+
+    if (prices.empty()) {
+        return std::nullopt;
+    }
+
     double avg = CalculateGaussianAverage(prices);
     double std_dev = CalculateStandardDeviation(prices);
-    
-    AverageWithConfidence result(avg, static_cast<int>(measurements.size()), std_dev);
-    
+
+    AverageWithConfidence result(avg, static_cast<int>(prices.size()), std_dev);
+
     LogPrintf("O Measurement: Water price average for %s over %d days: %.4f (n=%d, std_dev=%.4f, confidence=%s)\n",
-              currency.c_str(), days, avg, static_cast<int>(measurements.size()), std_dev, 
+              currency.c_str(), days, avg, static_cast<int>(prices.size()), std_dev,
               result.GetConfidenceString().c_str());
-    
+
     return result;
 }
 
@@ -325,28 +328,30 @@ std::optional<AverageWithConfidence> MeasurementSystem::GetAverageExchangeRateWi
     const std::string& from_currency, const std::string& to_currency, int days, int64_t current_time) const
 {
     int64_t start_time = current_time - (days * 24 * 3600);
-    
-    std::vector<ExchangeRateMeasurement> measurements = 
+
+    std::vector<ExchangeRateMeasurement> measurements =
         GetExchangeRatesInRange(from_currency, to_currency, start_time, current_time);
-    
-    if (measurements.empty()) {
-        return std::nullopt;
-    }
-    
+
+    // Only the measurements that count (issue #19), as for the water prices.
     std::vector<double> rates;
     for (const auto& m : measurements) {
+        if (!m.is_validated) continue;
         rates.push_back(m.exchange_rate);
     }
-    
+
+    if (rates.empty()) {
+        return std::nullopt;
+    }
+
     double avg = CalculateGaussianAverage(rates);
     double std_dev = CalculateStandardDeviation(rates);
-    
-    AverageWithConfidence result(avg, static_cast<int>(measurements.size()), std_dev);
-    
+
+    AverageWithConfidence result(avg, static_cast<int>(rates.size()), std_dev);
+
     LogPrintf("O Measurement: Exchange rate average for %s->%s over %d days: %.4f (n=%d, std_dev=%.4f, confidence=%s)\n",
-              from_currency.c_str(), to_currency.c_str(), days, avg, 
-              static_cast<int>(measurements.size()), std_dev, result.GetConfidenceString().c_str());
-    
+              from_currency.c_str(), to_currency.c_str(), days, avg,
+              static_cast<int>(rates.size()), std_dev, result.GetConfidenceString().c_str());
+
     return result;
 }
 

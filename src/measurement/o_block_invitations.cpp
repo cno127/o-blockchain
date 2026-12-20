@@ -139,7 +139,8 @@ std::vector<OTransactions::CMeasurementInviteData> BlockInvitations(const OConse
     measurement_db.ForEachAwaitingValidators([&](const CMeasurementDB::AwaitingValidation& waiting) {
         const int room{MAX_INVITATIONS_PER_BLOCK - static_cast<int>(invitations.size())};
         if (room <= 0) return false;
-        const int wanted{VALIDATORS_PER_MEASUREMENT - static_cast<int>(waiting.seated.size())};
+        // Two; one more when the two who answered disagree.
+        const int wanted{waiting.seats_needed - static_cast<int>(waiting.seated.size())};
         if (wanted <= 0) return true;
         // The same pool as the measurers of the currency, and the same minimum.
         const auto pool{pools.find(waiting.o_currency)};

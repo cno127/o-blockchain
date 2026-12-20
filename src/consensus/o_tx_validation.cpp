@@ -58,6 +58,11 @@ void NoteOBlockRecords(const CBlock& block)
             if (const auto data{OTransactions::ExtractMeasurementValidation(*tx)}) {
                 if (data->measurement_type == OTransactions::OTxType::WATER_PRICE) OJournalWaterPrice(data->measurement_id);
                 if (data->measurement_type == OTransactions::OTxType::EXCHANGE_RATE) OJournalExchangeRate(data->measurement_id);
+                // The invitation of the validator serves with the answer.
+                if (OMeasurement::g_measurement_db) {
+                    const auto seat{OMeasurement::g_measurement_db->ReadValidationSeat(data->measurement_id, data->validator.GetPubKey())};
+                    if (seat.has_value()) OJournalInvite(seat->invite_id);
+                }
             }
             break;
         default:
@@ -309,8 +314,9 @@ OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::
     // what the sender wrote: every window of time reads this date.
     measurement.timestamp = block_time;
     measurement.block_height = height;
-    measurement.is_validated = true;  // Validated by blockchain consensus
-    measurement.validators = {};  // No additional validators needed (blockchain validated)
+    // Does not count until its validators have answered (issue #19).
+    measurement.is_validated = false;
+    measurement.validators = {};
     measurement.confidence_score = 1.0;  // Maximum confidence (in blockchain)
     measurement.invite_id = data.invite_id;
     measurement.source = (data.proof_type == "url") ? 
@@ -335,8 +341,9 @@ OMeasurement::ExchangeRateMeasurement ExchangeRateRecordFromTx(const OTransactio
     // what the sender wrote: every window of time reads this date.
     measurement.timestamp = block_time;
     measurement.block_height = height;
-    measurement.is_validated = true;  // Validated by blockchain consensus
-    measurement.validators = {};  // No additional validators needed
+    // Does not count until its validators have answered (issue #19).
+    measurement.is_validated = false;
+    measurement.validators = {};
     measurement.invite_id = data.invite_id;
     measurement.source = OMeasurement::MeasurementSource::USER_ONLINE;
     // auto_validation will be default-initialized
@@ -664,6 +671,17 @@ bool IsMeasurerVerified(const CPubKey& measurer, int64_t block_time) {
     return user->IsVerified() && user->IsActive();
 }
 
+namespace {
+//! The answer of one invited validator, written on the record of the
+//! measurement. The measurement counts once enough of them said yes.
+template <typename Measurement>
+void RecordValidationAnswer(Measurement& measurement, const CPubKey& validator, bool yes)
+{
+    (yes ? measurement.validators : measurement.validators_against).push_back(validator);
+    measurement.is_validated = OMeasurement::ValidationAccepts(measurement.validators.size(), measurement.validators_against.size());
+}
+} // namespace
+
 bool ProcessMeasurementValidation(
     const OTransactions::CMeasurementValidationData& data,
     const CTransaction& tx,
@@ -676,7 +694,7 @@ bool ProcessMeasurementValidation(
         return false;
     }
     
-    // Check validator is verified
+    // Check validator is verified at the time of the block
     if (!IsMeasurerVerified(data.validator.GetPubKey(), block_time)) {
         LogPrintf("O Validation: Validator not verified in BrightID database\n");
         return false;
@@ -695,84 +713,67 @@ bool ProcessMeasurementValidation(
         return false;
     }
     
-    bool validation_stored = false;
-    
-    if (data.measurement_type == OTransactions::OTxType::WATER_PRICE) {
-        // Read existing water price measurement
-        auto measurement = OMeasurement::g_measurement_db->ReadWaterPrice(data.measurement_id);
-        if (!measurement.has_value()) {
-            LogPrintf("O Validation: Water price measurement not found: %s\n",
-                     data.measurement_id.GetHex().c_str());
-            return false;
-        }
-        
-        // Check if validator already validated this measurement
-        for (const auto& validator : measurement->validators) {
-            if (validator == data.validator.GetPubKey()) {
-                LogPrintf("O Validation: Validator already validated this measurement\n");
-                return true;  // Not an error, just redundant
-            }
-        }
-        
-        // Add validator to the list
-        measurement->validators.push_back(data.validator.GetPubKey());
-        
-        // Update validation status if we have enough validators
-        if (measurement->validators.size() >= 3) {  // MIN_VALIDATORS_REQUIRED
-            measurement->is_validated = true;
-            measurement->confidence_score = std::min(1.0, measurement->validators.size() / 10.0);
-        }
-        
-        // Store updated measurement
-        OJournalWaterPrice(data.measurement_id);
-        validation_stored = OMeasurement::g_measurement_db->WriteWaterPrice(data.measurement_id, measurement.value());
-        
-        LogPrintf("O Validation: Water price validation stored: %s by %s (total validators: %d)\n",
-                 data.measurement_id.GetHex().c_str(),
-                 HexStr(data.validator.GetPubKey()).c_str(),
-                 static_cast<int>(measurement->validators.size()));
-    }
-    else if (data.measurement_type == OTransactions::OTxType::EXCHANGE_RATE) {
-        // Read existing exchange rate measurement
-        auto measurement = OMeasurement::g_measurement_db->ReadExchangeRate(data.measurement_id);
-        if (!measurement.has_value()) {
-            LogPrintf("O Validation: Exchange rate measurement not found: %s\n",
-                     data.measurement_id.GetHex().c_str());
-            return false;
-        }
-        
-        // Check if validator already validated this measurement
-        for (const auto& validator : measurement->validators) {
-            if (validator == data.validator.GetPubKey()) {
-                LogPrintf("O Validation: Validator already validated this measurement\n");
-                return true;  // Not an error, just redundant
-            }
-        }
-        
-        // Add validator to the list
-        measurement->validators.push_back(data.validator.GetPubKey());
-        
-        // Update validation status if we have enough validators
-        if (measurement->validators.size() >= 3) {  // MIN_VALIDATORS_REQUIRED
-            measurement->is_validated = true;
-        }
-        
-        // Store updated measurement
-        OJournalExchangeRate(data.measurement_id);
-        validation_stored = OMeasurement::g_measurement_db->WriteExchangeRate(data.measurement_id, measurement.value());
-        
-        LogPrintf("O Validation: Exchange rate validation stored: %s by %s (total validators: %d)\n",
-                 data.measurement_id.GetHex().c_str(),
-                 HexStr(data.validator.GetPubKey()).c_str(),
-                 static_cast<int>(measurement->validators.size()));
-    }
-    else {
+    const bool for_rate{data.measurement_type == OTransactions::OTxType::EXCHANGE_RATE};
+    if (!for_rate && data.measurement_type != OTransactions::OTxType::WATER_PRICE) {
         LogPrintf("O Validation: Invalid measurement type for validation: %d\n",
                  static_cast<int>(data.measurement_type));
         return false;
     }
-    
-    return validation_stored;
+
+    // Only an invited validator is read (issue #19): the holder of an
+    // invitation to validate THIS measurement, which a block drew. The
+    // measurer is never drawn for their own measurement.
+    const CPubKey validator{data.validator.GetPubKey()};
+    const auto seat{OMeasurement::g_measurement_db->ReadValidationSeat(data.measurement_id, validator)};
+    if (!seat.has_value()) {
+        LogPrintf("O Validation: %s was not invited to validate %s\n", HexStr(validator).c_str(), data.measurement_id.GetHex().c_str());
+        return false;
+    }
+    // The invitation is for one kind of measurement.
+    if (for_rate != (seat->type == OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION)) {
+        LogPrintf("O Validation: the invitation to validate %s is for another kind of measurement\n", data.measurement_id.GetHex().c_str());
+        return false;
+    }
+    // One answer for one invitation.
+    if (seat->is_used) {
+        LogPrintf("O Validation: Validator already validated this measurement\n");
+        return false;
+    }
+    // In its time, by the time of the block (24 hours online, 72 offline, from the block that carried the invitation).
+    if (seat->expires_at < block_time) {
+        LogPrintf("O Validation: the time to validate %s is over\n", data.measurement_id.GetHex().c_str());
+        return false;
+    }
+
+    if (for_rate) {
+        auto measurement = OMeasurement::g_measurement_db->ReadExchangeRate(data.measurement_id);
+        if (!measurement.has_value()) {
+            LogPrintf("O Validation: Exchange rate measurement not found: %s\n", data.measurement_id.GetHex().c_str());
+            return false;
+        }
+        RecordValidationAnswer(*measurement, validator, data.validation_result);
+        OJournalExchangeRate(data.measurement_id);
+        OJournalInvite(seat->invite_id);
+        if (!OMeasurement::g_measurement_db->WriteExchangeRate(data.measurement_id, *measurement)) return false;
+    } else {
+        auto measurement = OMeasurement::g_measurement_db->ReadWaterPrice(data.measurement_id);
+        if (!measurement.has_value()) {
+            LogPrintf("O Validation: Water price measurement not found: %s\n", data.measurement_id.GetHex().c_str());
+            return false;
+        }
+        RecordValidationAnswer(*measurement, validator, data.validation_result);
+        OJournalWaterPrice(data.measurement_id);
+        OJournalInvite(seat->invite_id);
+        if (!OMeasurement::g_measurement_db->WriteWaterPrice(data.measurement_id, *measurement)) return false;
+    }
+    // The invitation has served. (Removing the block puts it back: it is in the journal.)
+    if (!OMeasurement::g_measurement_db->MarkInviteUsed(seat->invite_id)) {
+        LogPrintf("O Validation: Failed to mark the invitation to validate used\n");
+        return false;
+    }
+    LogPrintf("O Validation: %s validated by %s: %s\n", data.measurement_id.GetHex().c_str(), HexStr(validator).c_str(),
+              data.validation_result ? "yes" : "no");
+    return true;
 }
 
 bool ProcessMeasurementInvite(

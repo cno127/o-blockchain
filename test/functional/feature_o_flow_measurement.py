@@ -60,6 +60,7 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         mining_address = wa.getnewaddress()
         validator_pubkey = wa.getaddressinfo(wa.getnewaddress("", "legacy"))["pubkey"]
+        validator2_pubkey = wa.getaddressinfo(wa.getnewaddress("", "legacy"))["pubkey"]
 
         drawn = {}
 
@@ -135,7 +136,8 @@ class OFlowMeasurement(BitcoinTestFramework):
                 expect(not any("Could not determine O transaction type" in line for line in lines),
                        "node B could not read it as an O transaction (its log: 'Could not determine O transaction type')")
                 expect(lines, "node B logged nothing about it: the transaction was not seen as an O transaction")
-                refused = [line for line in lines if "Invalid" in line or "not verified" in line or "not found" in line]
+                refused = [line for line in lines if "Invalid" in line or "not verified" in line or "not found" in line
+                           or "was not invited" in line or "is over" in line or "already validated" in line]
                 expect(not refused, "node B read it and refused it: " + " / ".join(refused))
                 return lines
             flow.check(f"{prefix}-05", f"the other node reads the {what} from the block and accepts it", read,
@@ -150,6 +152,28 @@ class OFlowMeasurement(BitcoinTestFramework):
             return r
         flow.check("ID-01", "the wallet of a new user builds its user-verification transaction", create_user)
         carry("ID", "user verification", wb, b)
+
+        def verify_validators():
+            # Two more verified users of the same currency: the blocks draw the validators of a measurement
+            # among the eligible users, the measurer left out (issue #19).
+            for user_id, pubkey in (("user-0002", validator_pubkey), ("user-0003", validator2_pubkey)):
+                mine_quietly(wa, verify_user(wa, user_id, pubkey)["tx_hex"])
+            return "two validators verified"
+        flow.check("VAL-00", "two more users are verified: the validators the blocks will draw", verify_validators,
+                   needs=["ID-04"])
+
+        def validate(measurement_id, kind="water_price"):
+            """A block draws the two validators of a measurement; the wallet of each one answers yes."""
+            self.generate(a, 1)
+            tip = a.getblockcount()
+            same_on_all([a, b], lambda n: block_invitation_list(n, tip))
+            seats = [i for i in block_invitation_list(a, tip) if i["measurement"] == measurement_id]
+            expect(len(seats) == 2, f"block {tip} carries {len(seats)} invitations to validate the measurement, not two")
+            expect(sorted(s["user"] for s in seats) == sorted([validator_pubkey, validator2_pubkey]),
+                   "the validators drawn are not the two other verified users")
+            for seat in seats:
+                r = wa.submitvalidationtx(measurement_id, kind, True, "source page checked", seat["user"])
+                mine_quietly(wa, r["tx_hex"])
 
         # ---- invitation --------------------------------------------------------------------------
         def create_invite():
@@ -212,6 +236,13 @@ class OFlowMeasurement(BitcoinTestFramework):
         def average():
             # 'getaveragewaterprice' gives an average from five measurements on; with one, the
             # command that gives the average with its confidence is read.
+            # Stored, and not counted yet: no validator has answered.
+            try:
+                counted = a.getaveragewaterpricewithconfidence("USD", 7)["measurement_count"]
+            except Exception:
+                counted = 0
+            expect(counted == 0, f"{counted} water price counted before any validator answered")
+            validate(flow.values["WP-01"]["measurement_id"])
             value = same_on_all([a, b], lambda n: n.getaveragewaterpricewithconfidence("USD", 7))
             flow.fact("average_water_price_USD", value)
             expect(value["measurement_count"] == 1, f"{value['measurement_count']} measurements, not 1")
@@ -236,6 +267,7 @@ class OFlowMeasurement(BitcoinTestFramework):
             expect(abs(float(r["price_per_liter"]) * 1000000 - per_liter) < 0.001,
                    f"the wallet gives {r['price_per_liter']} a liter, not {per_liter / 1000000}")
             mine_quietly(wb, r["tx_hex"])
+            validate(r["measurement_id"])
             value = same_on_all([a, b], lambda n: n.getaveragewaterpricewithconfidence("USD", 7))
             expect(value["measurement_count"] == 2, f"{value['measurement_count']} measurements, not 2")
             # The average of 1.50 a liter and 1.690701 a liter, not of 1.50 and the 1.69 paid.
@@ -272,6 +304,8 @@ class OFlowMeasurement(BitcoinTestFramework):
             before = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
             r = wb.submitwaterpricetx("USD", "1510000", mine[0]["id"], "url", "https://example.org/water-drawn", measurer_pubkey)
             mine_quietly(wb, r["tx_hex"])
+            drawn["WP-10 measurement"] = r["measurement_id"]
+            drawn["WP-10 height"] = a.getblockcount()
             after = same_on_all([a, b], lambda n: n.getmeasurementstatistics()["total_water_prices"])
             expect(after == before + 1, f"the water price sent with the block's invitation was not counted ({before} -> {after})")
             return f"invitation of block {tip}"
@@ -289,14 +323,39 @@ class OFlowMeasurement(BitcoinTestFramework):
 
         # ---- validation --------------------------------------------------------------------------
         def create_validation():
-            # The validator is a verified user too, and validates the water price carried above.
-            mine_quietly(wa, verify_user(wa, "user-0002", validator_pubkey)["tx_hex"])
-            r = wa.submitvalidationtx(flow.values["WP-01"]["measurement_id"], "water_price", True, "source page checked",
-                                      validator_pubkey)
+            # The water price of WP-10 waits for its validators: the first block after it drew the two other
+            # verified users, once. The wallet of the first one answers yes.
+            measurement_id = drawn["WP-10 measurement"]
+            self.generate(a, 1)
+            first, tip = drawn["WP-10 height"] + 1, a.getblockcount()
+            seats = [i for h in range(first, tip + 1) for i in block_invitation_list(a, h) if i["measurement"] == measurement_id]
+            expect(len(seats) == 2, f"blocks {first} to {tip} carry {len(seats)} invitations to validate the measurement, not two")
+            expect(all(i["measurement"] != measurement_id for i in block_invitation_list(a, first + 1)) or first == tip,
+                   "the validators of the measurement were invited again by the next block")
+            drawn["VAL seats"] = seats
+            r = wa.submitvalidationtx(measurement_id, "water_price", True, "source page checked", seats[0]["user"])
             expect("tx_hex" in r, f"no transaction returned: {r}")
             return r
-        flow.check("VAL-01", "a validator's wallet builds a validation transaction", create_validation)
+        flow.check("VAL-01", "an invited validator's wallet builds a validation transaction", create_validation,
+                   needs=["WP-10", "VAL-00"])
         carry("VAL", "validation", wa, a)
+
+        def two_yes():
+            measurement_id = drawn["WP-10 measurement"]
+            count = lambda: same_on_all([a, b], lambda n: n.getaveragewaterpricewithconfidence("USD", 7))["measurement_count"]
+            before = count()
+            # The measurer about their own measurement: nobody invited them, the answer is not read.
+            r = wb.submitvalidationtx(measurement_id, "water_price", True, "my own measurement", measurer_pubkey)
+            mine_quietly(wb, r["tx_hex"])
+            expect(count() == before, "the measurement counts after its measurer validated it")
+            # The second invited validator says yes: two yes, the measurement counts.
+            r = wa.submitvalidationtx(measurement_id, "water_price", True, "source page checked", drawn["VAL seats"][1]["user"])
+            mine_quietly(wa, r["tx_hex"])
+            after = count()
+            expect(after == before + 1, f"two invited validators said yes and the count went from {before} to {after}")
+            return f"{after} water prices count"
+        flow.check("VAL-06", "a measurement counts once its two invited validators said yes, and not for its measurer's own answer",
+                   two_yes, needs=["VAL-04"])
 
         # ---- refusals ----------------------------------------------------------------------------
         def uninvited():

@@ -27,6 +27,7 @@
 #include <hash.h>
 #include <key.h>
 #include <measurement/measurement_system.h>
+#include <measurement/o_block_invitations.h>
 #include <measurement/o_measurement_db.h>
 #include <node/miner.h>
 #include <pow.h>
@@ -570,6 +571,12 @@ BOOST_AUTO_TEST_CASE(a_bottle_that_is_not_a_liter_is_stored_per_liter)
     // The block is valid; the half liter is skipped like any measurement the rules do not accept.
     BOOST_CHECK(!OMeasurement::g_measurement_db->ReadWaterPrice(half_liter.GetHash()).has_value());
 
+    // (Written as validated here: how a measurement gets its validations is told at the end of this file.)
+    for (const uint256& id : {us_bottle.GetHash(), metric_bottle.GetHash()}) {
+        auto record{*OMeasurement::g_measurement_db->ReadWaterPrice(id)};
+        record.is_validated = true;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(id, record));
+    }
     // The average of the two is per liter: (1.690701 + 1.5) / 2.
     const auto average{OMeasurement::g_measurement_system.GetAverageWaterPriceWithConfidenceAt("USD", 7, block_time)};
     BOOST_REQUIRE(average.has_value());
@@ -1084,6 +1091,8 @@ BOOST_AUTO_TEST_CASE(the_journal_of_a_block_is_stored_once)
 {
     SpendChain chain{m_spendable, m_spendable_value};
     const int64_t t0{TipTime() + 600};
+    // The validator the block will draw for the two measurements: the only other eligible user.
+    const CPubKey validator{AddUser("journal_test_validator", 4000000000)};
     const auto before{StateHashes()};
     const auto stores_of{[&](const std::shared_ptr<CBlock>& block) {
         const int stores{OConsensus::OJournalStoresForTesting()};
@@ -1095,11 +1104,16 @@ BOOST_AUTO_TEST_CASE(the_journal_of_a_block_is_stored_once)
     // A block with two invitations: the journal is stored when it opens (empty), and once with both.
     SetMockTime(t0);
     const auto inviting{NewBlock({}, t0)};
-    const auto invitations{CoinbaseInvitations(*inviting)}; // for the user: a water price, then an exchange rate
-    BOOST_REQUIRE_EQUAL(invitations.size(), 2U);
+    const auto invitations{CoinbaseInvitations(*inviting)}; // for each of the two users: a water price and an exchange rate
+    BOOST_REQUIRE_EQUAL(invitations.size(), 4U);
     int stores{stores_of(inviting)};
     BOOST_CHECK_MESSAGE(stores == 2, "the journal of a block with two invitations was stored " << stores << " times, not 2");
-    const uint256 water_invite{invitations[0].invite_id}, rate_invite{invitations[1].invite_id};
+    uint256 water_invite, rate_invite;
+    for (const auto& invitation : invitations) {
+        if (invitation.invited_user.GetPubKey() != m_user) continue;
+        (invitation.measurement_type == 0x02 ? water_invite : rate_invite) = invitation.invite_id;
+    }
+    BOOST_REQUIRE(!water_invite.IsNull() && !rate_invite.IsNull());
     const auto invited{StateHashes()};
 
     // A block with a water price and an exchange rate: four records change (two measurements, two invitations).
@@ -1123,18 +1137,19 @@ BOOST_AUTO_TEST_CASE(the_journal_of_a_block_is_stored_once)
 
     // A block with a validation of each measurement, and with a water price nobody may send (not
     // signed by the invited user): each validation changes one record, the other message changes nothing.
+    // The same block invites the validator for both measurements, and the validator answers in it.
     OTransactions::CMeasurementValidationData validation;
     validation.measurement_id = water.GetHash();
     validation.measurement_type = OTransactions::OTxType::WATER_PRICE;
-    validation.validator = m_user;
+    validation.validator = validator;
     validation.validation_result = true;
     validation.timestamp = t0 + 700;
     validation.validation_notes = "source page checked";
-    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), validation.GetHash(), validation.signature));
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(validator), validation.GetHash(), validation.signature));
     auto rate_validation{validation};
     rate_validation.measurement_id = rate.GetHash();
     rate_validation.measurement_type = OTransactions::OTxType::EXCHANGE_RATE;
-    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(m_user), rate_validation.GetHash(), rate_validation.signature));
+    BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(validator), rate_validation.GetHash(), rate_validation.signature));
     auto forged{Water(rate_invite, m_user, t0 + 700)};
     BOOST_REQUIRE(OTransactions::SignOMessageHash(GenerateRandomKey(), forged.GetHash(), forged.signature));
     SetMockTime(t0 + 1200);
@@ -1422,6 +1437,18 @@ BOOST_AUTO_TEST_CASE(what_the_node_reports_follows_the_chain_not_only_its_clock)
     BOOST_REQUIRE(db.ReadWaterPrice(water.GetHash()).has_value());
     BOOST_REQUIRE(db.ReadWaterPrice(dearer.GetHash()).has_value());
     BOOST_REQUIRE(db.ReadExchangeRate(rate.GetHash()).has_value());
+    // This case is about the clock: the three measurements are written as validated here
+    // (how a measurement gets its validations is told by the cases at the end of this file).
+    for (const uint256& id : {water.GetHash(), dearer.GetHash()}) {
+        auto record{*db.ReadWaterPrice(id)};
+        record.is_validated = true;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteWaterPrice(id, record));
+    }
+    {
+        auto record{*db.ReadExchangeRate(rate.GetHash())};
+        record.is_validated = true;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.GetHash(), record));
+    }
 
     const auto& system{OMeasurement::g_measurement_system};
     const auto reported{[&](const std::string& when) {
@@ -1624,6 +1651,440 @@ BOOST_FIXTURE_TEST_CASE(a_chain_invites_a_currency_from_its_minimum_pool, OPoolO
     BOOST_CHECK_EQUAL(CoinbaseInvitations(*block).size(), 6U); // three users, a water price and an exchange rate each
     BOOST_REQUIRE(Submit(block));
     BOOST_CHECK_EQUAL(stored(), 3U);
+}
+
+// ---------------------------------------------------------------------------
+// The answers of the validators are read (issue #19, decided 15 December 2026)
+//
+// Two validators drawn by the block check a measurement. Two yes: it counts.
+// Two no: it does not. One yes and one no: the block draws a third, and the
+// majority decides. Only the holder of an invitation to validate THAT
+// measurement is read, once, and in its time.
+// Before: a measurement counted the moment it was stored, any verified user
+// could validate (the measurer too), and the yes or no was never read.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct ValidationSetup : OBlockTimeSetup {
+    CPubKey m_measurer, m_v1, m_v2, m_v3, m_stranger;
+    int64_t t0{0};
+
+    ValidationSetup()
+    {
+        m_measurer = m_user;
+        m_v1 = AddUser("validation_test_validator_1", 4000000000);
+        m_v2 = AddUser("validation_test_validator_2", 4000000000);
+        m_v3 = AddUser("validation_test_validator_3", 4000000000);
+        m_stranger = AddUser("validation_test_not_invited", 4000000000);
+        t0 = TipTime() + 600;
+    }
+
+    //! A water price as the node stores it for its invited measurer, in a block dated t0.
+    uint256 Measured(int n = 1)
+    {
+        const uint256 invite_id{static_cast<uint8_t>(100 + n)};
+        StoreInvite(invite_id, m_measurer, t0 + DAY);
+        const auto water{Water(invite_id, m_measurer, t0)};
+        BOOST_REQUIRE(OConsensus::ProcessWaterPriceMeasurement(water, CTransaction{Carry(water.ToScript())}, 102, t0));
+        return water.GetHash();
+    }
+
+    //! A seat as a block stores it: an invitation for `user` to validate `measurement`, good until `expires`.
+    uint256 Seat(const uint256& measurement, const CPubKey& user, int n, int64_t expires,
+                 OMeasurement::MeasurementType type = OMeasurement::MeasurementType::ONLINE_WATER_PRICE_VALIDATION)
+    {
+        OMeasurement::MeasurementInvite invite;
+        invite.invite_id = uint256{static_cast<uint8_t>(200 + n)};
+        invite.invited_user = user;
+        invite.type = type;
+        invite.measurement_id = measurement;
+        invite.currency_code = "USD";
+        invite.created_at = expires - DAY;
+        invite.expires_at = expires;
+        invite.block_height = 102;
+        BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+        return invite.invite_id;
+    }
+
+    //! The signed answer of `user` about `measurement`, as a block dated `when` hands it to the node.
+    bool Answer(const uint256& measurement, const CPubKey& user, bool yes, int64_t when,
+                OTransactions::OTxType type = OTransactions::OTxType::WATER_PRICE)
+    {
+        OTransactions::CMeasurementValidationData data;
+        data.measurement_id = measurement;
+        data.measurement_type = type;
+        data.validator = user;
+        data.validation_result = yes;
+        data.timestamp = when;
+        data.validation_notes = "checked";
+        BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(user), data.GetHash(), data.signature));
+        BOOST_REQUIRE(data.IsValid());
+        return OConsensus::ProcessMeasurementValidation(data, CTransaction{Carry(data.ToScript())}, 103, when);
+    }
+
+    OMeasurement::WaterPriceMeasurement Record(const uint256& measurement) const
+    {
+        const auto record{OMeasurement::g_measurement_db->ReadWaterPrice(measurement)};
+        BOOST_REQUIRE(record.has_value());
+        return *record;
+    }
+
+    //! The people the next block would invite to validate `measurement`.
+    std::vector<CPubKey> Drawn(const uint256& measurement, int64_t previous_block_time) const
+    {
+        std::vector<CPubKey> users;
+        for (const auto& invitation : OMeasurement::BlockInvitations(*OConsensus::g_brightid_db, *OMeasurement::g_measurement_db, uint256{7},
+                                                                    previous_block_time, 103, /*min_pool=*/1)) {
+            if (invitation.measurement_id == measurement) users.push_back(invitation.invited_user.GetPubKey());
+        }
+        return users;
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(a_measurement_does_not_count_before_its_validations, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    BOOST_CHECK_MESSAGE(!Record(measured).is_validated, "a measurement counts the moment it is stored, before anybody validated it");
+    BOOST_CHECK(Record(measured).validators.empty());
+    // It waits for its two validators: the next block draws them, never the measurer.
+    const auto drawn{Drawn(measured, t0)};
+    BOOST_REQUIRE_EQUAL(drawn.size(), 2U);
+    BOOST_CHECK(drawn[0] != m_measurer && drawn[1] != m_measurer && drawn[0] != drawn[1]);
+}
+
+BOOST_FIXTURE_TEST_CASE(two_validators_who_say_yes_make_a_measurement_count, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK_MESSAGE(!Record(measured).is_validated, "a measurement counts with one validation");
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/true, t0 + 1200));
+    BOOST_CHECK_MESSAGE(Record(measured).is_validated, "two validators said yes and the measurement does not count");
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 2U);
+    // Both invitations have served, and nobody else is asked.
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(uint256{201})->is_used);
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(uint256{202})->is_used);
+    BOOST_CHECK(Drawn(measured, t0 + 1200).empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(two_validators_who_say_no_keep_a_measurement_from_counting, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/false, t0 + 600));
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/false, t0 + 1200));
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK_MESSAGE(Record(measured).validators.empty(), "a validator who said no is listed among those who validated the measurement");
+    // Decided: nobody else is asked.
+    BOOST_CHECK(Drawn(measured, t0 + 1200).empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(a_validation_from_someone_not_invited_is_not_read, ValidationSetup)
+{
+    const uint256 measured{Measured(1)};
+    const uint256 other{Measured(2)};
+    BOOST_REQUIRE(measured != other);
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    Seat(other, m_v3, 3, t0 + DAY);
+    // A verified user who holds no invitation to validate this measurement.
+    BOOST_CHECK_MESSAGE(!Answer(measured, m_stranger, /*yes=*/true, t0 + 600), "a validation from a user who was not invited is accepted");
+    // The measurer, about their own measurement.
+    BOOST_CHECK_MESSAGE(!Answer(measured, m_measurer, /*yes=*/true, t0 + 600), "the measurer validates their own measurement");
+    // A validator invited for another measurement.
+    BOOST_CHECK_MESSAGE(!Answer(measured, m_v3, /*yes=*/true, t0 + 600), "a validator invited for another measurement is accepted");
+    BOOST_CHECK(Record(measured).validators.empty());
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{203})->is_used);
+    // An invitation for a water price does not answer for an exchange rate.
+    BOOST_CHECK(!Answer(measured, m_v1, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{201})->is_used);
+    // The invited ones are read.
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(other, m_v3, /*yes=*/true, t0 + 600));
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 1U);
+    BOOST_CHECK_EQUAL(Record(other).validators.size(), 1U);
+}
+
+BOOST_FIXTURE_TEST_CASE(when_the_two_disagree_a_third_is_drawn_and_the_majority_decides, ValidationSetup)
+{
+    for (const bool third_says_yes : {true, false}) {
+        const int n{third_says_yes ? 1 : 2};
+        const uint256 measured{Measured(n)};
+        Seat(measured, m_v1, 10 * n + 1, t0 + DAY);
+        Seat(measured, m_v2, 10 * n + 2, t0 + DAY);
+        BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+        // One answer, one seat still out: not a disagreement, nobody is drawn.
+        BOOST_CHECK(Drawn(measured, t0 + 600).empty());
+        BOOST_CHECK(Answer(measured, m_v2, /*yes=*/false, t0 + 1200));
+        BOOST_CHECK(!Record(measured).is_validated);
+        // One yes and one no: the block draws one more, who neither measured nor answered.
+        const auto drawn{Drawn(measured, t0 + 1200)};
+        BOOST_REQUIRE_MESSAGE(drawn.size() == 1, "the two validators disagree and the block draws " << drawn.size() << " more, not 1");
+        BOOST_CHECK(drawn[0] != m_measurer && drawn[0] != m_v1 && drawn[0] != m_v2);
+        Seat(measured, drawn[0], 10 * n + 3, t0 + 2 * DAY);
+        BOOST_CHECK(Drawn(measured, t0 + 1800).empty());
+        BOOST_CHECK(Answer(measured, drawn[0], third_says_yes, t0 + 1800));
+        BOOST_CHECK_MESSAGE(Record(measured).is_validated == third_says_yes, "the third validator said " << (third_says_yes ? "yes" : "no") << " and the majority did not decide");
+        BOOST_CHECK_EQUAL(Record(measured).validators.size(), third_says_yes ? 2U : 1U);
+        BOOST_CHECK(Drawn(measured, t0 + 1800).empty());
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(an_answer_is_read_once_and_only_in_its_time, ValidationSetup)
+{
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, /*expires=*/t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    // One second after the time to answer, by the time of the block.
+    BOOST_CHECK_MESSAGE(!Answer(measured, m_v1, /*yes=*/true, t0 + DAY + 1), "an answer that comes after its time is accepted");
+    BOOST_CHECK(Record(measured).validators.empty());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(uint256{201})->is_used);
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/true, t0 + 600));
+    // The same validator again, with another answer or the same one: not read.
+    BOOST_CHECK_MESSAGE(!Answer(measured, m_v2, /*yes=*/true, t0 + 1200), "a second answer of the same validator is accepted");
+    BOOST_CHECK(!Answer(measured, m_v2, /*yes=*/false, t0 + 1200));
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 1U);
+    BOOST_CHECK(!Record(measured).is_validated);
+    // At the last second of its time.
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + DAY));
+    BOOST_CHECK(Record(measured).is_validated);
+}
+
+BOOST_FIXTURE_TEST_CASE(an_exchange_rate_is_validated_like_a_water_price, ValidationSetup)
+{
+    OMeasurement::ExchangeRateMeasurement rate;
+    rate.measurement_id = uint256{77};
+    rate.submitter = m_measurer;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1.0;
+    rate.timestamp = t0;
+    rate.block_height = 102;
+    rate.invite_id = uint256{78};
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.measurement_id, rate));
+    const auto type{OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION};
+    Seat(rate.measurement_id, m_v1, 1, t0 + DAY, type);
+    Seat(rate.measurement_id, m_v2, 2, t0 + DAY, type);
+    // An invitation for an exchange rate does not answer for a water price.
+    BOOST_CHECK(!Answer(rate.measurement_id, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(rate.measurement_id, m_v1, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_validated);
+    BOOST_CHECK(Answer(rate.measurement_id, m_v2, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK_MESSAGE(OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_validated,
+                        "two validators said yes and the exchange rate does not count");
+}
+
+// What the record and the database keep, answer after answer.
+BOOST_FIXTURE_TEST_CASE(the_record_keeps_who_said_yes_and_who_said_no, ValidationSetup)
+{
+    const auto waiting{[] {
+        std::vector<std::pair<uint256, int>> found;
+        OMeasurement::g_measurement_db->ForEachAwaitingValidators([&](const OMeasurement::CMeasurementDB::AwaitingValidation& w) {
+            found.emplace_back(w.measurement_id, w.seats_needed);
+            return true;
+        });
+        return found;
+    }};
+    const uint256 measured{Measured()};
+    BOOST_REQUIRE_EQUAL(waiting().size(), 1U);
+    BOOST_CHECK_EQUAL(waiting()[0].second, 2);
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(waiting().empty());
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadValidationSeat(measured, m_v1).has_value());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadValidationSeat(measured, m_v3).has_value());
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadValidationSeat(uint256{55}, m_v1).has_value());
+
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/false, t0 + 600));
+    BOOST_CHECK(Record(measured).validators.empty());
+    BOOST_REQUIRE_EQUAL(Record(measured).validators_against.size(), 1U);
+    BOOST_CHECK(Record(measured).validators_against[0] == m_v1);
+    BOOST_CHECK(waiting().empty());
+
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/true, t0 + 600));
+    BOOST_REQUIRE_EQUAL(Record(measured).validators.size(), 1U);
+    BOOST_CHECK(Record(measured).validators[0] == m_v2);
+    // One yes, one no: it waits again, for a third seat.
+    BOOST_REQUIRE_EQUAL(waiting().size(), 1U);
+    BOOST_CHECK(waiting()[0].first == measured);
+    BOOST_CHECK_EQUAL(waiting()[0].second, 3);
+
+    Seat(measured, m_v3, 3, t0 + DAY);
+    BOOST_CHECK(waiting().empty());
+    BOOST_CHECK(Answer(measured, m_v3, /*yes=*/false, t0 + 600));
+    BOOST_CHECK_EQUAL(Record(measured).validators_against.size(), 2U);
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK(waiting().empty());
+    // Refused for good: a later answer finds no seat to hold.
+    BOOST_CHECK(!Answer(measured, m_stranger, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(!Record(measured).is_validated);
+}
+
+// The rule, in numbers.
+BOOST_AUTO_TEST_CASE(what_the_answers_of_the_validators_call_for)
+{
+    using OMeasurement::ValidationAccepts;
+    using OMeasurement::ValidationRefuses;
+    using OMeasurement::ValidationSeatsNeeded;
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(0, 0), 2);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(1, 0), 2);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(0, 1), 2);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(1, 1), 3);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(2, 0), 0);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(0, 2), 0);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(2, 1), 0);
+    BOOST_CHECK_EQUAL(ValidationSeatsNeeded(1, 2), 0);
+    BOOST_CHECK(!ValidationAccepts(1, 0) && !ValidationAccepts(1, 1) && ValidationAccepts(2, 0) && ValidationAccepts(2, 1) && !ValidationAccepts(1, 2));
+    BOOST_CHECK(!ValidationRefuses(0, 1) && !ValidationRefuses(1, 1) && ValidationRefuses(0, 2) && ValidationRefuses(1, 2) && !ValidationRefuses(2, 1));
+}
+
+// The averages every node computes read only the measurements that count.
+BOOST_FIXTURE_TEST_CASE(an_average_reads_only_the_measurements_that_count, ValidationSetup)
+{
+    const auto& system{OMeasurement::g_measurement_system};
+    const uint256 measured{Measured()};
+    OMeasurement::ExchangeRateMeasurement rate;
+    rate.measurement_id = uint256{77};
+    rate.submitter = m_measurer;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1.0;
+    rate.timestamp = t0;
+    rate.block_height = 102;
+    rate.invite_id = uint256{78};
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteExchangeRate(rate.measurement_id, rate));
+    const auto type{OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    Seat(rate.measurement_id, m_v1, 3, t0 + DAY, type);
+    Seat(rate.measurement_id, m_v2, 4, t0 + DAY, type);
+
+    BOOST_CHECK_MESSAGE(!system.GetAverageWaterPriceWithConfidenceAt("USD", 7, t0 + 600).has_value(), "a water price is averaged before its validations");
+    BOOST_CHECK_MESSAGE(!system.GetAverageExchangeRateWithConfidenceAt("OUSD", "USD", 7, t0 + 600).has_value(), "an exchange rate is averaged before its validations");
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(rate.measurement_id, m_v1, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK(!system.GetAverageWaterPriceWithConfidenceAt("USD", 7, t0 + 600).has_value());
+    BOOST_CHECK(!system.GetAverageExchangeRateWithConfidenceAt("OUSD", "USD", 7, t0 + 600).has_value());
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(rate.measurement_id, m_v2, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    const auto water_average{system.GetAverageWaterPriceWithConfidenceAt("USD", 7, t0 + 600)};
+    BOOST_REQUIRE(water_average.has_value());
+    BOOST_CHECK_EQUAL(water_average->measurement_count, 1);
+    const auto rate_average{system.GetAverageExchangeRateWithConfidenceAt("OUSD", "USD", 7, t0 + 600)};
+    BOOST_REQUIRE(rate_average.has_value());
+    BOOST_CHECK_EQUAL(rate_average->measurement_count, 1);
+
+    // A second water price, refused by its two validators, changes nothing in the average.
+    const uint256 refused{Measured(2)};
+    Seat(refused, m_v1, 5, t0 + DAY);
+    Seat(refused, m_v2, 6, t0 + DAY);
+    BOOST_CHECK(Answer(refused, m_v1, /*yes=*/false, t0 + 600));
+    BOOST_CHECK(Answer(refused, m_v2, /*yes=*/false, t0 + 600));
+    BOOST_CHECK_EQUAL(system.GetAverageWaterPriceWithConfidenceAt("USD", 7, t0 + 600)->measurement_count, 1);
+}
+
+// An exchange rate goes the same way: stored without counting, two validators, a third when they disagree.
+BOOST_FIXTURE_TEST_CASE(an_exchange_rate_waits_for_its_validators_too, ValidationSetup)
+{
+    OMeasurement::MeasurementInvite invite;
+    invite.invite_id = uint256{90};
+    invite.invited_user = m_measurer;
+    invite.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
+    invite.currency_code = "USD";
+    invite.created_at = t0;
+    invite.expires_at = t0 + DAY;
+    BOOST_REQUIRE(OMeasurement::g_measurement_db->WriteInvite(invite.invite_id, invite));
+    OTransactions::CExchangeRateMeasurementData rate;
+    rate.from_currency = "OUSD";
+    rate.to_currency = "USD";
+    rate.exchange_rate = 1'000'000;
+    rate.measurer = m_measurer;
+    rate.timestamp = t0;
+    rate.invite_id = invite.invite_id;
+    rate.proof_data = "https://example.org/ousd-usd";
+    Sign(rate);
+    BOOST_REQUIRE(OConsensus::ProcessExchangeRateMeasurement(rate, CTransaction{Carry(rate.ToScript())}, 102, t0));
+    const uint256 measured{rate.GetHash()};
+    BOOST_CHECK_MESSAGE(!OMeasurement::g_measurement_db->ReadExchangeRate(measured)->is_validated, "an exchange rate counts the moment it is stored");
+    BOOST_CHECK_EQUAL(Drawn(measured, t0).size(), 2U);
+
+    const auto type{OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION};
+    Seat(measured, m_v1, 1, t0 + DAY, type);
+    Seat(measured, m_v2, 2, t0 + DAY, type);
+    BOOST_CHECK(Drawn(measured, t0).empty());
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/false, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
+    const auto drawn{Drawn(measured, t0 + 600)};
+    BOOST_REQUIRE_MESSAGE(drawn.size() == 1, "the two validators of an exchange rate disagree and the block draws " << drawn.size() << " more, not 1");
+    BOOST_CHECK(drawn[0] != m_measurer && drawn[0] != m_v1 && drawn[0] != m_v2);
+}
+
+// The whole way, through blocks: a block invites the measurer, the measurement
+// is stored and does not count, the next block invites two validators, their
+// answers arrive in a block and the measurement counts. The block that carried
+// the answers leaves the chain: the measurement does not count any more and
+// the two invitations can serve again. It comes back: the same state.
+BOOST_FIXTURE_TEST_CASE(the_answers_arrive_in_a_block_and_leave_with_it, ValidationSetup)
+{
+    SetMockTime(t0);
+    const auto inviting{NewBlock({}, t0)};
+    BOOST_REQUIRE(Submit(inviting));
+    uint256 invite_id;
+    for (const auto& invitation : CoinbaseInvitations(*inviting)) {
+        if (invitation.measurement_type == 0x02 && invitation.invited_user.GetPubKey() == m_measurer) invite_id = invitation.invite_id;
+    }
+    BOOST_REQUIRE(!invite_id.IsNull());
+
+    SpendChain chain{m_spendable, m_spendable_value};
+    const auto water{Water(invite_id, m_measurer, t0 + 100)};
+    const uint256 measured{water.GetHash()};
+    SetMockTime(t0 + 600);
+    BOOST_REQUIRE(Submit(NewBlock({chain.Carry(water.ToScript())}, t0 + 600)));
+    BOOST_CHECK_MESSAGE(!Record(measured).is_validated, "a measurement counts the moment its block is connected");
+
+    // The next block carries the two invitations to validate it.
+    SetMockTime(t0 + 1200);
+    const auto seating{NewBlock({}, t0 + 1200)};
+    std::vector<OTransactions::CMeasurementInviteData> seats;
+    for (const auto& invitation : CoinbaseInvitations(*seating)) {
+        if (invitation.measurement_id == measured) seats.push_back(invitation);
+    }
+    BOOST_REQUIRE_EQUAL(seats.size(), 2U);
+    BOOST_REQUIRE(Submit(seating));
+
+    std::vector<CMutableTransaction> answers;
+    for (const auto& seat : seats) {
+        OTransactions::CMeasurementValidationData data;
+        data.measurement_id = measured;
+        data.measurement_type = OTransactions::OTxType::WATER_PRICE;
+        data.validator = seat.invited_user.GetPubKey();
+        data.validation_result = true;
+        data.timestamp = t0 + 1300;
+        data.validation_notes = "source page checked";
+        BOOST_REQUIRE(OTransactions::SignOMessageHash(m_keys.at(seat.invited_user.GetPubKey()), data.GetHash(), data.signature));
+        answers.push_back(chain.Carry(data.ToScript()));
+    }
+    SetMockTime(t0 + 1800);
+    BOOST_REQUIRE(Submit(NewBlock(answers, t0 + 1800)));
+    BOOST_CHECK_MESSAGE(Record(measured).is_validated, "two invited validators said yes in a block and the measurement does not count");
+    BOOST_CHECK_EQUAL(Record(measured).validators.size(), 2U);
+    for (const auto& seat : seats) BOOST_CHECK(OMeasurement::g_measurement_db->ReadInvite(seat.invite_id)->is_used);
+    const auto with_answers{StateHashes()};
+
+    DisconnectTip();
+    BOOST_CHECK(!Record(measured).is_validated);
+    BOOST_CHECK(Record(measured).validators.empty());
+    for (const auto& seat : seats) BOOST_CHECK(!OMeasurement::g_measurement_db->ReadInvite(seat.invite_id)->is_used);
+    ReconnectTip();
+    BOOST_CHECK(StateHashes() == with_answers);
+
+    // Nobody else is asked for it.
+    SetMockTime(t0 + 2400);
+    for (const auto& invitation : CoinbaseInvitations(*NewBlock({}, t0 + 2400))) BOOST_CHECK(invitation.measurement_id != measured);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

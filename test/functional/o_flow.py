@@ -198,6 +198,8 @@ def parse_invitation_script(script_hex):
         "created_at": int.from_bytes(data[at:at + 8], "little", signed=True),
         "expires_at": int.from_bytes(data[at + 8:at + 16], "little", signed=True),
         "block_height": int.from_bytes(data[at + 16:at + 20], "little", signed=True),
+        # An invitation to validate (kinds 0x12, 0x15, 0x16) ends with the measurement it is for.
+        "measurement": data[-32:][::-1].hex() if kind in (0x12, 0x15, 0x16) else None,
         "script": script_hex,
     }
 
