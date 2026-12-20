@@ -117,6 +117,62 @@ void AddInvite(CMeasurementDB& db, int n, int64_t when, MeasurementType type = M
     BOOST_REQUIRE(db.WriteInvite(invite.invite_id, invite));
 }
 
+//! A measurement as a block stores it for an invited person: it names the
+//! invitation it answers. `measurer` is the number of the user's key.
+uint256 AddMeasuredWater(CMeasurementDB& db, int n, int64_t when, int measurer, bool offline = false, const std::string& currency = "USD")
+{
+    WaterPriceMeasurement m;
+    m.measurement_id = Id("measured-water" + currency, n);
+    m.submitter = Key(measurer);
+    m.currency_code = currency;
+    m.price = 1'500'000;
+    m.price_per_liter = 1'500'000;
+    m.timestamp = when;
+    m.block_height = 101;
+    m.is_validated = true;
+    m.invite_id = Id("answered-invitation-water" + currency, n);
+    m.source = offline ? MeasurementSource::USER_OFFLINE : MeasurementSource::USER_ONLINE;
+    BOOST_REQUIRE(db.WriteWaterPrice(m.measurement_id, m));
+    return m.measurement_id;
+}
+
+uint256 AddMeasuredRate(CMeasurementDB& db, int n, int64_t when, int measurer)
+{
+    ExchangeRateMeasurement m;
+    m.measurement_id = Id("measured-rate", n);
+    m.submitter = Key(measurer);
+    m.from_currency = "OUSD";
+    m.to_currency = "USD";
+    m.exchange_rate = 1.0;
+    m.timestamp = when;
+    m.block_height = 101;
+    m.is_validated = true;
+    m.invite_id = Id("answered-invitation-rate", n);
+    BOOST_REQUIRE(db.WriteExchangeRate(m.measurement_id, m));
+    return m.measurement_id;
+}
+
+//! The number of the day is reached for both kinds in USD: no invitation to measure goes out.
+void FillTheDay(CMeasurementDB& db)
+{
+    for (int n = 1; n <= 200; ++n) {
+        AddWater(db, 5000 + n, NOW - HOUR);
+        AddRate(db, 5000 + n, NOW - HOUR);
+    }
+}
+
+//! The three kinds of invitation to validate: an offline water price, an online one, an exchange rate.
+bool IsValidationKind(uint8_t kind) { return kind == 0x12 || kind == 0x15 || kind == 0x16; }
+
+std::vector<CMeasurementInviteData> ValidationsOf(const std::vector<CMeasurementInviteData>& invitations)
+{
+    std::vector<CMeasurementInviteData> found;
+    for (const auto& i : invitations) {
+        if (IsValidationKind(i.measurement_type)) found.push_back(i);
+    }
+    return found;
+}
+
 int Count(const std::vector<CMeasurementInviteData>& invitations, uint8_t kind, const std::string& currency)
 {
     return static_cast<int>(std::count_if(invitations.begin(), invitations.end(), [&](const CMeasurementInviteData& i) {
@@ -777,6 +833,157 @@ BOOST_AUTO_TEST_CASE(the_minimum_pool_of_each_network)
         args.ForceSetArg("-ominmeasurerpool", bad);
         BOOST_CHECK_THROW(CreateChainParams(args, ChainType::REGTEST), std::runtime_error);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Validators are drawn and invited by the block, as measurers are (issue #19,
+// decided 15 and 16 December 2026): two for each measurement made by an
+// invited person, from the eligible users of the currency, never the measurer.
+// An invitation to validate says its kind: 0x12 an offline water price, 0x15
+// an online one, 0x16 an exchange rate. The time to answer is the measurer's:
+// 24 hours online, 72 hours offline.
+//
+// Before: a block invited nobody to validate. A measurement was stored as
+// validated at once.
+// ---------------------------------------------------------------------------
+BOOST_AUTO_TEST_CASE(a_measurement_made_on_invitation_gets_two_validators)
+{
+    for (int n = 1; n <= 12; ++n) AddUser(identity, n);
+    FillTheDay(measurements);
+    // Measurements nobody was invited for (they name no invitation) wait for nobody.
+    BOOST_REQUIRE_MESSAGE(Invitations().empty(), "the day's number is reached and no measurement waits: nothing to send");
+
+    AddMeasuredWater(measurements, 1, NOW - HOUR, /*measurer=*/3);
+    const auto sent{Invitations()};
+    BOOST_REQUIRE_MESSAGE(sent.size() == 2, "a measurement waits for its validators: " << sent.size() << " invitations in the block, not 2");
+    const auto pool{Keys(1, 12)};
+    for (const auto& i : sent) {
+        BOOST_CHECK_EQUAL(i.measurement_type, 0x15);
+        BOOST_CHECK_EQUAL(i.currency_code, "USD");
+        BOOST_CHECK(std::find(pool.begin(), pool.end(), i.invited_user.GetPubKey()) != pool.end());
+        BOOST_CHECK_MESSAGE(i.invited_user.GetPubKey() != Key(3), "the measurer was drawn to validate their own measurement");
+        BOOST_CHECK_EQUAL(i.created_at, NOW);
+        BOOST_CHECK_EQUAL(i.expires_at, NOW + 24 * HOUR);
+        BOOST_CHECK_EQUAL(i.block_height, 102);
+        BOOST_CHECK(i.IsValid());
+    }
+    BOOST_CHECK_MESSAGE(sent[0].invited_user.GetPubKey() != sent[1].invited_user.GetPubKey(), "one person holds both seats");
+    BOOST_CHECK(sent[0].invite_id != sent[1].invite_id);
+}
+
+BOOST_AUTO_TEST_CASE(the_measurer_is_never_drawn_to_validate)
+{
+    // Three users and one of them measured: the two others, whatever the block before.
+    for (int n = 1; n <= 3; ++n) AddUser(identity, n);
+    FillTheDay(measurements);
+    AddMeasuredRate(measurements, 1, NOW - HOUR, /*measurer=*/2);
+    for (int block = 1; block <= 40; ++block) {
+        const auto sent{Invitations(102, uint256{static_cast<uint8_t>(block)})};
+        BOOST_REQUIRE_MESSAGE(sent.size() == 2, "block before " << block << ": " << sent.size() << " invitations, not 2");
+        std::set<CPubKey> drawn;
+        for (const auto& i : sent) {
+            BOOST_CHECK_EQUAL(i.measurement_type, 0x16);
+            drawn.insert(i.invited_user.GetPubKey());
+        }
+        BOOST_CHECK_MESSAGE((drawn == std::set<CPubKey>{Key(1), Key(3)}), "block before " << block << ": the validators are not the two who did not measure");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(the_kind_and_the_time_of_a_validation_follow_the_measurement)
+{
+    for (int n = 1; n <= 12; ++n) AddUser(identity, n);
+    FillTheDay(measurements);
+    // The measurement that has waited longest is served first.
+    AddMeasuredWater(measurements, 1, NOW - 3 * HOUR, /*measurer=*/1, /*offline=*/true);
+    AddMeasuredRate(measurements, 1, NOW - 2 * HOUR, /*measurer=*/2);
+    AddMeasuredWater(measurements, 2, NOW - 1 * HOUR, /*measurer=*/3);
+    const auto sent{Invitations()};
+    BOOST_REQUIRE_MESSAGE(sent.size() == 6, "three measurements wait: " << sent.size() << " invitations, not 6");
+    const std::vector<std::pair<uint8_t, int64_t>> expected{{0x12, 72 * HOUR}, {0x12, 72 * HOUR}, {0x16, 24 * HOUR}, {0x16, 24 * HOUR}, {0x15, 24 * HOUR}, {0x15, 24 * HOUR}};
+    for (size_t n = 0; n < sent.size(); ++n) {
+        BOOST_CHECK_MESSAGE(sent[n].measurement_type == expected[n].first, "invitation " << n << " is of kind " << int{sent[n].measurement_type});
+        BOOST_CHECK_MESSAGE(sent[n].expires_at == NOW + expected[n].second, "invitation " << n << " ends " << (sent[n].expires_at - NOW) / HOUR << " hours after the block before");
+    }
+    BOOST_CHECK(sent[0].invited_user.GetPubKey() != Key(1) && sent[1].invited_user.GetPubKey() != Key(1));
+    BOOST_CHECK(sent[2].invited_user.GetPubKey() != Key(2) && sent[3].invited_user.GetPubKey() != Key(2));
+    BOOST_CHECK(sent[4].invited_user.GetPubKey() != Key(3) && sent[5].invited_user.GetPubKey() != Key(3));
+}
+
+BOOST_AUTO_TEST_CASE(validators_come_from_the_currency_of_the_measurement)
+{
+    for (int n = 1; n <= 12; ++n) AddUser(identity, n);
+    for (int n = 21; n <= 23; ++n) AddUser(identity, n, "MEX:OMXN");
+    FillTheDay(measurements);
+    AddMeasuredWater(measurements, 1, NOW - 2 * HOUR, /*measurer=*/21, /*offline=*/false, "MXN");
+    AddMeasuredWater(measurements, 2, NOW - 1 * HOUR, /*measurer=*/5);
+    const auto of{[&](int min_pool, const std::string& currency) {
+        std::vector<CPubKey> users;
+        for (const auto& i : ValidationsOf(BlockInvitations(identity, measurements, PREVIOUS, NOW, 102, min_pool))) {
+            if (i.currency_code == currency) users.push_back(i.invited_user.GetPubKey());
+        }
+        std::sort(users.begin(), users.end());
+        return users;
+    }};
+    // The pesos are validated by the two others born in the peso, the dollars by people born in the dollar.
+    auto pesos{Keys(22, 23)};
+    std::sort(pesos.begin(), pesos.end());
+    BOOST_CHECK_MESSAGE(of(1, "MXN") == pesos, "the validators of a price in pesos are not the two other users born in the peso");
+    const auto dollars{of(1, "USD")};
+    BOOST_REQUIRE_MESSAGE(dollars.size() == 2, dollars.size() << " validators for the price in dollars, not 2");
+    const auto usd_pool{Keys(1, 12)};
+    for (const CPubKey& user : dollars) BOOST_CHECK(user != Key(5) && std::find(usd_pool.begin(), usd_pool.end(), user) != usd_pool.end());
+    // A currency under the minimum pool of the network invites nobody, to validate either: the measurement goes on waiting.
+    BOOST_CHECK(of(10, "MXN").empty());
+    BOOST_CHECK_EQUAL(of(10, "USD").size(), 2U);
+}
+
+BOOST_AUTO_TEST_CASE(validation_invitations_come_first_and_count_in_the_thousand)
+{
+    for (int n = 1; n <= 60; ++n) AddUser(identity, n);
+    // Nothing measured in the day: each of the two draws sends its 50.
+    BOOST_REQUIRE_EQUAL(Invitations().size(), 100U);
+    // Three measurements wait: their six validators first, then the invitations to measure.
+    for (int n = 1; n <= 3; ++n) AddMeasuredWater(measurements, n, NOW - 2 * HOUR + n, /*measurer=*/n);
+    const auto few{Invitations()};
+    BOOST_REQUIRE_MESSAGE(few.size() == 106, few.size() << " invitations, not 6 to validate and 100 to measure");
+    for (size_t n = 0; n < few.size(); ++n) {
+        BOOST_CHECK_MESSAGE(IsValidationKind(few[n].measurement_type) == (n < 6), "invitation " << n << " is of kind " << int{few[n].measurement_type});
+    }
+    BOOST_CHECK_EQUAL(Count(few, 0x02, "USD"), 50);
+    BOOST_CHECK_EQUAL(Count(few, 0x03, "USD"), 50);
+    // 490 wait: 980 invitations to validate. The 20 left of the block's thousand go to the water price draw:
+    // the 487 exchange rates that wait are also the day's number of exchange rates, so that draw asks for nothing.
+    for (int n = 4; n <= 490; ++n) AddMeasuredRate(measurements, n, NOW - 2 * HOUR + n, /*measurer=*/1 + n % 60);
+    const auto many{Invitations()};
+    BOOST_CHECK_EQUAL(ValidationsOf(many).size(), 980U);
+    BOOST_CHECK_EQUAL(Count(many, 0x02, "USD"), 20);
+    BOOST_CHECK_EQUAL(Count(many, 0x03, "USD"), 0);
+    BOOST_CHECK_EQUAL(many.size(), 1000U);
+    // 520 wait: the block's thousand go to the 500 that have waited longest, nobody is invited to measure.
+    for (int n = 491; n <= 520; ++n) AddMeasuredRate(measurements, n, NOW - 2 * HOUR + n, /*measurer=*/1 + n % 60);
+    const auto full{Invitations()};
+    BOOST_CHECK_EQUAL(ValidationsOf(full).size(), 1000U);
+    BOOST_CHECK_EQUAL(full.size(), 1000U);
+}
+
+BOOST_AUTO_TEST_CASE(the_same_state_gives_the_same_validators)
+{
+    for (int n = 1; n <= 30; ++n) AddUser(identity, n);
+    FillTheDay(measurements);
+    for (int n = 1; n <= 5; ++n) AddMeasuredWater(measurements, n, NOW - HOUR + n, /*measurer=*/n);
+    const auto first{Invitations()};
+    BOOST_REQUIRE_MESSAGE(first.size() == 10, first.size() << " invitations, not 10");
+    BOOST_CHECK(Fingerprint(first) == Fingerprint(Invitations()));
+    // A second node stored the same things in another order.
+    OConsensus::CIdentityUserDB other_identity{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+    CMeasurementDB other_measurements{1 << 20, /*memory_only=*/true, /*wipe_data=*/false};
+    for (int n = 5; n >= 1; --n) AddMeasuredWater(other_measurements, n, NOW - HOUR + n, /*measurer=*/n);
+    FillTheDay(other_measurements);
+    for (int n = 30; n >= 1; --n) AddUser(other_identity, n);
+    BOOST_CHECK(Fingerprint(first) == Fingerprint(BlockInvitations(other_identity, other_measurements, PREVIOUS, NOW, 102, 1)));
+    // Another block before, another height: other people (ten seats among 29 each time).
+    BOOST_CHECK(Fingerprint(first) != Fingerprint(Invitations(102, uint256{7})));
+    BOOST_CHECK(Fingerprint(first) != Fingerprint(Invitations(103)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
