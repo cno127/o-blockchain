@@ -176,6 +176,14 @@ void StoreSeat(CMeasurementDB& db, const CMeasurementInviteData& i)
     BOOST_REQUIRE(db.WriteInvite(invite.invite_id, invite));
 }
 
+//! How many measurements wait for validators, as the database keeps them.
+int Waiting(const CMeasurementDB& db)
+{
+    int count{0};
+    db.ForEachAwaitingValidators([&](const CMeasurementDB::AwaitingValidation&) { ++count; return true; });
+    return count;
+}
+
 //! The three kinds of invitation to validate: an offline water price, an online one, an exchange rate.
 bool IsValidationKind(uint8_t kind) { return kind == 0x12 || kind == 0x15 || kind == 0x16; }
 
@@ -1056,13 +1064,17 @@ BOOST_AUTO_TEST_CASE(a_measurement_that_holds_its_two_seats_waits_no_more)
         BOOST_CHECK_MESSAGE(more[0].invited_user.GetPubKey() == sent[1].invited_user.GetPubKey(), "the second seat went to the measurer or to the person who holds the first");
     }
     // Both are stored: the measurement waits no more, whatever happens to the invitations afterwards.
+    BOOST_CHECK_EQUAL(Waiting(measurements), 1);
     StoreSeat(measurements, sent[1]);
     BOOST_CHECK(Invitations(103).empty());
+    BOOST_CHECK_MESSAGE(Waiting(measurements) == 0, "a measurement that holds its two seats is still kept as waiting");
     BOOST_REQUIRE(measurements.MarkInviteUsed(sent[0].invite_id));
     BOOST_CHECK(Invitations(103).empty());
+    BOOST_CHECK_EQUAL(Waiting(measurements), 0);
     // The record of the measurement is written again (as a validation does): it still holds its seats.
     BOOST_REQUIRE(measurements.WriteExchangeRate(measured, *measurements.ReadExchangeRate(measured)));
     BOOST_CHECK(Invitations(103).empty());
+    BOOST_CHECK_MESSAGE(Waiting(measurements) == 0, "a measurement written again waits again, whatever the seats it holds");
 
     // The block that carried a seat is removed: the measurement waits again for that one seat.
     BOOST_REQUIRE(measurements.EraseInvite(sent[0].invite_id));
@@ -1084,6 +1096,24 @@ BOOST_AUTO_TEST_CASE(a_measurement_that_holds_its_two_seats_waits_no_more)
     BOOST_REQUIRE(measurements.EraseInvite(sent[0].invite_id));
     BOOST_REQUIRE(measurements.EraseInvite(sent[1].invite_id));
     BOOST_CHECK(measurements.GetStateHash() == before);
+}
+
+BOOST_AUTO_TEST_CASE(a_seat_held_is_not_drawn_again)
+{
+    // Twelve users: with one seat held, one invitation more, not two.
+    for (int n = 1; n <= 12; ++n) AddUser(identity, n);
+    FillTheDay(measurements);
+    AddMeasuredWater(measurements, 1, NOW - HOUR, /*measurer=*/3, /*offline=*/true);
+    const auto sent{Invitations()};
+    BOOST_REQUIRE_EQUAL(sent.size(), 2U);
+    StoreSeat(measurements, sent[1]);
+    for (int block = 1; block <= 20; ++block) {
+        const auto more{Invitations(103, uint256{static_cast<uint8_t>(block)})};
+        BOOST_REQUIRE_MESSAGE(more.size() == 1, "one seat of two is held: " << more.size() << " invitations, not 1");
+        BOOST_CHECK(more[0].invited_user.GetPubKey() != Key(3));
+        BOOST_CHECK(more[0].invited_user.GetPubKey() != sent[1].invited_user.GetPubKey());
+        BOOST_CHECK_EQUAL(more[0].measurement_type, 0x12);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(the_block_serves_the_measurements_that_waited_longest)
