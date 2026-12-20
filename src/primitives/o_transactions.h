@@ -245,6 +245,20 @@ public:
     static bool FromScript(const CScript& script, CMeasurementValidationData& data);
 };
 
+/** What an invitation asks for, the byte its message carries. 0x02 and 0x03
+ *  ask for a measurement. The three others ask to validate one measurement
+ *  (issue #19), which the message then names: its bytes are those of an
+ *  invitation to measure, followed by the id of the measurement. */
+inline constexpr uint8_t INVITE_KIND_WATER_PRICE{0x02};
+inline constexpr uint8_t INVITE_KIND_EXCHANGE_RATE{0x03};
+inline constexpr uint8_t INVITE_KIND_VALIDATE_WATER_OFFLINE{0x12};
+inline constexpr uint8_t INVITE_KIND_VALIDATE_WATER_ONLINE{0x15};
+inline constexpr uint8_t INVITE_KIND_VALIDATE_RATE_ONLINE{0x16};
+constexpr bool IsValidationInviteKind(uint8_t kind)
+{
+    return kind == INVITE_KIND_VALIDATE_WATER_OFFLINE || kind == INVITE_KIND_VALIDATE_WATER_ONLINE || kind == INVITE_KIND_VALIDATE_RATE_ONLINE;
+}
+
 /**
  * Measurement Invitation Transaction Data
  * 
@@ -262,6 +276,8 @@ public:
     int block_height;                        // Block height when created
     std::vector<unsigned char> signature;    // System/miner signature
     
+    uint256 measurement_id;                  // The measurement to validate; null in an invitation to measure
+
     CMeasurementInviteData()
         : invite_id(), invited_user(), measurement_type(0x02), currency_code(),
           created_at(0), expires_at(0), block_height(0), signature() {}
@@ -269,6 +285,11 @@ public:
     SERIALIZE_METHODS(CMeasurementInviteData, obj) {
         READWRITE(obj.invite_id, obj.invited_user, obj.measurement_type, obj.currency_code,
                   obj.created_at, obj.expires_at, obj.block_height, obj.signature);
+        if (IsValidationInviteKind(obj.measurement_type)) {
+            READWRITE(obj.measurement_id);
+        } else {
+            SER_READ(obj, obj.measurement_id.SetNull());
+        }
     }
     
     /** Validate the invitation data */

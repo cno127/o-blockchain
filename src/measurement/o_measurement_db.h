@@ -6,6 +6,7 @@
 #define BITCOIN_MEASUREMENT_O_MEASUREMENT_DB_H
 
 #include <atomic>
+#include <functional>
 #include <dbwrapper.h>
 #include <measurement/measurement_system.h>
 #include <sync.h>
@@ -29,6 +30,8 @@ static constexpr uint8_t DB_EXCHANGE_BY_PAIR = 'E';   // Index: currency pair ->
 static constexpr uint8_t DB_INVITE_BY_USER = 'I';     // Index: user -> invite IDs
 static constexpr uint8_t DB_INVITE_BY_LANE = 'J';     // Index: kind and currency, by date -> invite IDs
 static constexpr uint8_t DB_INVITE_OPEN_BY_LANE = 'K'; // The same, for the invitations that have not served
+static constexpr uint8_t DB_VALIDATION_SEAT = 'S';     // Index: measurement, invitation to validate it
+static constexpr uint8_t DB_AWAITING_VALIDATORS = 'V'; // Index: the measurements that wait for validators, by date
 static constexpr uint8_t DB_MEASUREMENT_STATS = 's';  // Statistics
 static constexpr uint8_t DB_MEASUREMENT_VERSION = 'v'; // Database version
 
@@ -140,6 +143,26 @@ public:
     /** The same count for the invitations that have not served (is_used false).
      *  Whether one can still be answered is for the caller to say with the window. */
     size_t CountOpenInvitesInRange(MeasurementType type, const std::string& currency, int64_t start_time, int64_t end_time) const;
+
+    /** A measurement that waits for validators (issue #19): it was made by an
+     *  invited person and holds fewer invitations to validate it than
+     *  VALIDATORS_PER_MEASUREMENT. */
+    struct AwaitingValidation {
+        uint256 measurement_id;
+        MeasurementType type{MeasurementType::WATER_PRICE}; //!< WATER_PRICE or EXCHANGE_RATE
+        CPubKey measurer;
+        std::string o_currency;      //!< "OUSD"
+        bool offline{false};         //!< an offline measurement: its validators have the offline time to answer
+        std::vector<CPubKey> seated; //!< the people already invited to validate it
+    };
+
+    /** The measurements that wait for validators, the one that has waited
+     *  longest first (by the date of the measurement, then by its id), until
+     *  `visit` answers false. Read from two small indexes kept beside the
+     *  records by every write and erase of a measurement or of an invitation:
+     *  one key per invitation to validate (measurement, invitation), one key
+     *  per measurement while it waits. */
+    void ForEachAwaitingValidators(const std::function<bool(const AwaitingValidation&)>& visit) const;
 
     /** The index of the invitations: one small key per invitation (kind and
      *  currency, date, id), and a second one while it has not served, kept

@@ -10,6 +10,7 @@
 #include <consensus/identity_provider_registry.h>
 #include <hash.h>
 #include <logging.h>
+#include <measurement/o_block_invitations.h>
 #include <measurement/o_measurement_db.h>
 #include <primitives/block.h>
 #include <pubkey.h>
@@ -89,7 +90,7 @@ bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {
                 if (!OTransactions::CMeasurementInviteData::FromScript(output.scriptPubKey, invitation)) continue;
                 // The time to answer runs from this block, whatever the
                 // message says from the block before.
-                invitation.expires_at = block_time + OMeasurement::INVITE_ANSWER_SECONDS_OFFLINE;
+                invitation.expires_at = block_time + OMeasurement::InvitationAnswerSeconds(invitation.measurement_type);
                 if (ProcessMeasurementInvite(invitation, *tx, height, block_time)) processed_count++;
             }
             continue;
@@ -822,18 +823,26 @@ bool ProcessMeasurementInvite(
         invite.type = OMeasurement::MeasurementType::WATER_PRICE;
     } else if (data.measurement_type == 0x03) {
         invite.type = OMeasurement::MeasurementType::EXCHANGE_RATE;
+    } else if (data.measurement_type == OTransactions::INVITE_KIND_VALIDATE_WATER_OFFLINE) {
+        invite.type = OMeasurement::MeasurementType::WATER_PRICE_OFFLINE_VALIDATION;
+    } else if (data.measurement_type == OTransactions::INVITE_KIND_VALIDATE_WATER_ONLINE) {
+        invite.type = OMeasurement::MeasurementType::ONLINE_WATER_PRICE_VALIDATION;
+    } else if (data.measurement_type == OTransactions::INVITE_KIND_VALIDATE_RATE_ONLINE) {
+        invite.type = OMeasurement::MeasurementType::ONLINE_EXCHANGE_VALIDATION;
     } else {
         LogPrintf("O Validation: Invalid measurement type in invitation: %d\n",
                  static_cast<int>(data.measurement_type));
         return false;
     }
     
+    // An invitation to validate names its measurement: the seat is kept with it.
+    invite.measurement_id = data.measurement_id;
     invite.currency_code = data.currency_code;
     // Dated by the block that carries it, not by what its sender wrote: the
     // time to answer runs from here, the same on every node. An invitation may
     // say it ends sooner than the rule allows; it does not get longer.
     invite.created_at = block_time;
-    invite.expires_at = std::min(data.expires_at, block_time + OMeasurement::INVITE_ANSWER_SECONDS_OFFLINE);
+    invite.expires_at = std::min(data.expires_at, block_time + OMeasurement::InvitationAnswerSeconds(data.measurement_type));
     invite.is_used = false;
     invite.is_expired = (data.expires_at < block_time);
     invite.block_height = height;
