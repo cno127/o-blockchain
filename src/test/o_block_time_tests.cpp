@@ -2051,6 +2051,32 @@ BOOST_FIXTURE_TEST_CASE(a_block_is_refused_unless_it_carries_the_payments_owed, 
     BOOST_CHECK_EQUAL(verdict(*block, [](CMutableTransaction& cb) { cb.vout[0].nValue += 1; }), "bad-cb-amount");
     // The right payments and a miner who takes less: accepted, as without payments.
     BOOST_CHECK_EQUAL(verdict(*block, [](CMutableTransaction& cb) { cb.vout[0].nValue -= 1; }), "accepted");
+
+    // A block this node has already applied is read again at startup, when
+    // the state it was checked against is gone: its payments are not compared
+    // again, their form still is, and what they create is still read.
+    const auto changed{[&](const std::function<void(CMutableTransaction&)>& change) {
+        CBlock other{*block};
+        CMutableTransaction coinbase{*other.vtx[0]};
+        change(coinbase);
+        other.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        return other;
+    }};
+    const CBlock without{changed([&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        cb.vout.erase(cb.vout.begin() + at, cb.vout.begin() + at + 4);
+    })};
+    const CBlock unreadable{changed([&](CMutableTransaction& cb) { cb.vout[first_marker(cb)].scriptPubKey = OConsensus::PayMarkerScript("OUSD", 400); })};
+    OConsensus::CoinbasePay pay;
+    BlockValidationState applied, compared, form, as_built;
+    BOOST_CHECK(OMeasurement::CheckBlockPayments(without, TipTime(), /*recompute=*/false, pay, applied));
+    BOOST_CHECK(applied.IsValid());
+    BOOST_CHECK(!OMeasurement::CheckBlockPayments(without, TipTime(), /*recompute=*/true, pay, compared));
+    BOOST_CHECK_EQUAL(compared.GetRejectReason(), "bad-o-pay-mismatch");
+    BOOST_CHECK(!OMeasurement::CheckBlockPayments(unreadable, TipTime(), /*recompute=*/false, pay, form));
+    BOOST_CHECK_EQUAL(form.GetRejectReason(), "bad-o-pay-malformed");
+    BOOST_CHECK(OMeasurement::CheckBlockPayments(*block, TipTime(), /*recompute=*/false, pay, as_built));
+    BOOST_CHECK_EQUAL(pay.total, 4800 + 2800 + 2800);
 }
 
 // A measurement its validators refuse is owed to nobody; nor one the third
