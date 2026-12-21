@@ -28,6 +28,7 @@
 #include <key.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_block_invitations.h>
+#include <measurement/o_block_payments.h>
 #include <measurement/o_measurement_db.h>
 #include <node/miner.h>
 #include <pow.h>
@@ -1879,6 +1880,69 @@ BOOST_FIXTURE_TEST_CASE(an_exchange_rate_is_validated_like_a_water_price, Valida
 }
 
 // What the record and the database keep, answer after answer.
+// What a block owes (issue #16): the answers the node reads make a measurement
+// owed, to its measurer and to the validators who said yes. An online water
+// price in a currency of a few users: 12 O x 4 and 7 O x 4. Nothing is paid
+// yet; this is the list the next change puts in the block.
+BOOST_FIXTURE_TEST_CASE(the_second_yes_makes_a_measurement_owed_to_its_measurer_and_validators, ValidationSetup)
+{
+    const auto owed{[](int64_t previous_block_time) {
+        return OMeasurement::BlockPayments(*OConsensus::g_brightid_db, *OMeasurement::g_measurement_db, previous_block_time);
+    }};
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(owed(t0).empty());
+    BOOST_CHECK(Answer(measured, m_v2, /*yes=*/true, t0 + 600));
+    BOOST_CHECK_MESSAGE(owed(t0 + 600).empty(), "a measurement is owed after one yes");
+    BOOST_CHECK(Answer(measured, m_v1, /*yes=*/true, t0 + 1200));
+
+    const auto payments{owed(t0 + 1200)};
+    BOOST_REQUIRE_EQUAL(payments.size(), 3U);
+    BOOST_CHECK(payments[0].payee == m_measurer && payments[0].work == OMeasurementPay::Work::MEASUREMENT);
+    BOOST_CHECK_EQUAL(payments[0].amount, 4800);
+    // The validators in the order their answers were read.
+    BOOST_CHECK(payments[1].payee == m_v2 && payments[1].work == OMeasurementPay::Work::VALIDATION);
+    BOOST_CHECK(payments[2].payee == m_v1 && payments[2].work == OMeasurementPay::Work::VALIDATION);
+    BOOST_CHECK_EQUAL(payments[1].amount, 2800);
+    BOOST_CHECK_EQUAL(payments[2].amount, 2800);
+    for (const auto& payment : payments) {
+        BOOST_CHECK(payment.measurement_id == measured);
+        BOOST_CHECK_EQUAL(payment.o_currency, "OUSD");
+        BOOST_CHECK(!payment.offline);
+    }
+    BOOST_CHECK(!Record(measured).is_paid);
+}
+
+// A measurement its validators refuse is owed to nobody; nor one the third
+// validator turns down. With two yes of three, the one who said no is not paid.
+BOOST_FIXTURE_TEST_CASE(a_refused_measurement_is_owed_to_nobody, ValidationSetup)
+{
+    const auto owed{[](int64_t previous_block_time) {
+        return OMeasurement::BlockPayments(*OConsensus::g_brightid_db, *OMeasurement::g_measurement_db, previous_block_time);
+    }};
+    const uint256 refused{Measured(1)};
+    Seat(refused, m_v1, 1, t0 + DAY);
+    Seat(refused, m_v2, 2, t0 + DAY);
+    BOOST_CHECK(Answer(refused, m_v1, /*yes=*/false, t0 + 600));
+    BOOST_CHECK(Answer(refused, m_v2, /*yes=*/false, t0 + 1200));
+    BOOST_CHECK(owed(t0 + 1200).empty());
+
+    const uint256 split{Measured(2)};
+    Seat(split, m_v1, 3, t0 + DAY);
+    Seat(split, m_v2, 4, t0 + DAY);
+    BOOST_CHECK(Answer(split, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_CHECK(Answer(split, m_v2, /*yes=*/false, t0 + 1200));
+    BOOST_CHECK(owed(t0 + 1200).empty());
+    Seat(split, m_v3, 5, t0 + DAY);
+    BOOST_CHECK(Answer(split, m_v3, /*yes=*/true, t0 + 1800));
+    const auto payments{owed(t0 + 1800)};
+    BOOST_REQUIRE_EQUAL(payments.size(), 3U);
+    BOOST_CHECK(payments[0].payee == m_measurer);
+    BOOST_CHECK(payments[1].payee == m_v1);
+    BOOST_CHECK(payments[2].payee == m_v3);
+}
+
 BOOST_FIXTURE_TEST_CASE(the_record_keeps_who_said_yes_and_who_said_no, ValidationSetup)
 {
     const auto waiting{[] {
