@@ -11,6 +11,7 @@
 #include <hash.h>
 #include <logging.h>
 #include <measurement/o_block_invitations.h>
+#include <measurement/o_block_payments.h>
 #include <measurement/o_measurement_db.h>
 #include <primitives/block.h>
 #include <pubkey.h>
@@ -19,6 +20,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <stdexcept>
 
 namespace OConsensus {
 
@@ -90,6 +92,45 @@ int ReleaseSilentSeats(int64_t block_time)
     }
     if (released > 0) LogPrintf("O Validation: %d validators did not answer in their time; their seats are free\n", released);
     return released;
+}
+
+void NotePaidMeasurements(int64_t previous_block_time)
+{
+    if (!OMeasurement::g_measurement_db) return;
+    for (const auto& [id, type] : OMeasurement::PaidMeasurements(*OMeasurement::g_measurement_db, previous_block_time)) {
+        if (type == OMeasurement::MeasurementType::EXCHANGE_RATE) OJournalExchangeRate(id); else OJournalWaterPrice(id);
+    }
+}
+
+int MarkMeasurementsPaid(int64_t previous_block_time)
+{
+    if (!OMeasurement::g_measurement_db) return 0;
+    auto& db{*OMeasurement::g_measurement_db};
+    int marked{0};
+    // The list is read whole before the first write: a mark takes its
+    // measurement out of the list.
+    for (const auto& [id, type] : OMeasurement::PaidMeasurements(db, previous_block_time)) {
+        bool written{false};
+        if (type == OMeasurement::MeasurementType::EXCHANGE_RATE) {
+            auto record{db.ReadExchangeRate(id)};
+            if (!record.has_value()) continue;
+            OJournalExchangeRate(id);
+            record->is_paid = true;
+            written = db.WriteExchangeRate(id, *record);
+        } else {
+            auto record{db.ReadWaterPrice(id)};
+            if (!record.has_value()) continue;
+            OJournalWaterPrice(id);
+            record->is_paid = true;
+            written = db.WriteWaterPrice(id, *record);
+        }
+        // A payment the block carried and that is not marked would be carried
+        // again by the next block of this node, which the others refuse.
+        if (!written) throw std::runtime_error("the paid mark of measurement " + id.GetHex() + " could not be written");
+        ++marked;
+    }
+    if (marked > 0) LogPrintf("O Payments: %d measurements paid by the block\n", marked);
+    return marked;
 }
 
 bool ProcessOTransactions(const CBlock& block, const CBlockIndex* pindex) {

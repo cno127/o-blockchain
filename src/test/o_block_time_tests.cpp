@@ -19,6 +19,7 @@
 #include <chainparams.h>
 #include <consensus/brightid_integration.h>
 #include <consensus/o_block_undo.h>
+#include <consensus/o_coinbase_pay.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_tx_validation.h>
 #include <consensus/stabilization_consensus.h>
@@ -43,6 +44,8 @@
 #include <uint256.h>
 #include <util/strencodings.h>
 #include <util/time.h>
+#include <addresstype.h>
+#include <coins.h>
 #include <validation.h>
 
 #include <boost/test/unit_test.hpp>
@@ -1877,6 +1880,16 @@ BOOST_FIXTURE_TEST_CASE(an_exchange_rate_is_validated_like_a_water_price, Valida
     BOOST_CHECK(Answer(rate.measurement_id, m_v2, /*yes=*/true, t0 + 600, OTransactions::OTxType::EXCHANGE_RATE));
     BOOST_CHECK_MESSAGE(OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_validated,
                         "two validators said yes and the exchange rate does not count");
+
+    // Issue #16: the next block pays it and marks it paid; off the chain, it is owed again.
+    const auto paying{NewBlock({})};
+    BOOST_CHECK_EQUAL(OConsensus::ReadCoinbasePay(paying->vtx[0]->vout).outputs.size(), 4U);
+    BOOST_REQUIRE(Submit(paying));
+    BOOST_CHECK_MESSAGE(OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_paid, "an exchange rate a block paid is not marked paid");
+    DisconnectTip();
+    BOOST_CHECK(!OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_paid);
+    ReconnectTip();
+    BOOST_CHECK(OMeasurement::g_measurement_db->ReadExchangeRate(rate.measurement_id)->is_paid);
 }
 
 // What the record and the database keep, answer after answer.
@@ -1912,6 +1925,158 @@ BOOST_FIXTURE_TEST_CASE(the_second_yes_makes_a_measurement_owed_to_its_measurer_
         BOOST_CHECK(!payment.offline);
     }
     BOOST_CHECK(!Record(measured).is_paid);
+}
+
+// The block carries the payments (issue #16). The block built on a state in
+// which a measurement is owed carries, on its reward transaction, the payments
+// of its measurer and of its two validators; the node that accepts the block
+// marks the measurement paid, so the block after carries nothing for it; taking
+// the block off the chain makes it owed again.
+// Before: no block carried a payment and nothing was ever marked paid.
+BOOST_FIXTURE_TEST_CASE(the_block_after_the_second_yes_carries_the_payments, ValidationSetup)
+{
+    const auto owed{[this] {
+        return OMeasurement::BlockPayments(*OConsensus::g_brightid_db, *OMeasurement::g_measurement_db, TipTime());
+    }};
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_REQUIRE(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_REQUIRE(Answer(measured, m_v2, /*yes=*/true, t0 + 1200));
+    const std::vector<CTxOut> expected{OMeasurement::PaymentOutputs(owed())};
+    BOOST_REQUIRE_EQUAL(expected.size(), 4U); // the marker of OUSD and three payments
+    const uint256 state_before{OMeasurement::g_measurement_db->GetStateHash()};
+
+    const auto block{NewBlock({})};
+    const OConsensus::CoinbasePay carried{OConsensus::ReadCoinbasePay(block->vtx[0]->vout)};
+    BOOST_CHECK_MESSAGE(carried.well_formed && carried.outputs == expected,
+                        "the block built after the second yes carries " << carried.outputs.size() << " payment outputs, not " << expected.size());
+    BOOST_CHECK_EQUAL(carried.total, 4800 + 2800 + 2800);
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_MESSAGE(Record(measured).is_paid, "the block that carries the payments of a measurement does not mark it paid");
+    BOOST_CHECK(owed().empty());
+
+    // The block after carries nothing for it.
+    const auto next{NewBlock({})};
+    BOOST_CHECK(OConsensus::ReadCoinbasePay(next->vtx[0]->vout).outputs.empty());
+
+    // Off the chain: owed again, the database as it was. Back on: paid.
+    DisconnectTip();
+    BOOST_CHECK(!Record(measured).is_paid);
+    BOOST_CHECK(OMeasurement::PaymentOutputs(owed()) == expected);
+    BOOST_CHECK(OMeasurement::g_measurement_db->GetStateHash() == state_before);
+    ReconnectTip();
+    BOOST_CHECK_MESSAGE(Record(measured).is_paid, "the block put back on the chain does not mark the measurement paid");
+}
+
+// What every node refuses (issue #16): a block whose reward transaction does
+// not carry exactly the payments owed after the block before. The miner's own
+// limit still holds beside them.
+BOOST_FIXTURE_TEST_CASE(a_block_is_refused_unless_it_carries_the_payments_owed, ValidationSetup)
+{
+    const auto verdict{[this](const CBlock& built, const std::function<void(CMutableTransaction&)>& change) {
+        CBlock block{built};
+        CMutableTransaction coinbase{*block.vtx[0]};
+        change(coinbase);
+        block.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        LOCK(cs_main);
+        BlockValidationState state;
+        if (TestBlockValidity(state, Params(), m_node.chainman->ActiveChainstate(), block, m_node.chainman->ActiveChain().Tip(),
+                              /*fCheckPOW=*/false, /*fCheckMerkleRoot=*/false)) return std::string{"accepted"};
+        return state.GetRejectReason();
+    }};
+    const auto first_marker{[](const CMutableTransaction& coinbase) {
+        std::string currency;
+        uint32_t count{0};
+        for (size_t i = 0; i < coinbase.vout.size(); ++i) {
+            if (OConsensus::ReadPayMarker(coinbase.vout[i].scriptPubKey, currency, count) == OConsensus::PayMarkerKind::MARKER) return i;
+        }
+        BOOST_FAIL("the reward transaction holds no marker of payments");
+        return size_t{0};
+    }};
+    const CScript somebody_else{GetScriptForDestination(PKHash(m_stranger))};
+
+    // Nothing is owed: a block that pays somebody is refused.
+    const auto nothing_owed{NewBlock({})};
+    BOOST_CHECK(OConsensus::ReadCoinbasePay(nothing_owed->vtx[0]->vout).outputs.empty());
+    BOOST_CHECK_EQUAL(verdict(*nothing_owed, [](CMutableTransaction&) {}), "accepted");
+    BOOST_CHECK_EQUAL(verdict(*nothing_owed, [&](CMutableTransaction& cb) {
+        cb.vout.emplace_back(0, OConsensus::PayMarkerScript("OUSD", 1));
+        cb.vout.emplace_back(4800, somebody_else);
+    }), "bad-o-pay-mismatch");
+
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_REQUIRE(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_REQUIRE(Answer(measured, m_v2, /*yes=*/true, t0 + 1200));
+    const auto block{NewBlock({})};
+    BOOST_REQUIRE_EQUAL(OConsensus::ReadCoinbasePay(block->vtx[0]->vout).outputs.size(), 4U);
+    BOOST_CHECK_EQUAL(verdict(*block, [](CMutableTransaction&) {}), "accepted");
+
+    const std::string refused{"bad-o-pay-mismatch"};
+    // None of them.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        cb.vout.erase(cb.vout.begin() + at, cb.vout.begin() + at + 4);
+    }), refused);
+    // None of them, and their coins to the miner.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        cb.vout.erase(cb.vout.begin() + at, cb.vout.begin() + at + 4);
+        cb.vout[0].nValue += 4800 + 2800 + 2800;
+    }), refused);
+    // One coin more for the measurer; one coin less for a validator.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) { cb.vout[first_marker(cb) + 1].nValue += 1; }), refused);
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) { cb.vout[first_marker(cb) + 3].nValue -= 1; }), refused);
+    // A payment to somebody else.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) { cb.vout[first_marker(cb) + 2].scriptPubKey = somebody_else; }), refused);
+    // Two payments the other way round.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        std::swap(cb.vout[at + 1], cb.vout[at + 2]);
+    }), refused);
+    // Another currency on the marker.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) { cb.vout[first_marker(cb)].scriptPubKey = OConsensus::PayMarkerScript("OEUR", 3); }), refused);
+    // One payment more, announced by the marker.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        cb.vout[at].scriptPubKey = OConsensus::PayMarkerScript("OUSD", 4);
+        cb.vout.insert(cb.vout.begin() + at + 4, CTxOut{2800, somebody_else});
+    }), refused);
+    // A marker that announces more payments than follow it cannot be read.
+    BOOST_CHECK_EQUAL(verdict(*block, [&](CMutableTransaction& cb) { cb.vout[first_marker(cb)].scriptPubKey = OConsensus::PayMarkerScript("OUSD", 400); }),
+                      "bad-o-pay-malformed");
+    // The right payments, and one coin more for the miner: the miner's limit holds beside them.
+    BOOST_CHECK_EQUAL(verdict(*block, [](CMutableTransaction& cb) { cb.vout[0].nValue += 1; }), "bad-cb-amount");
+    // The right payments and a miner who takes less: accepted, as without payments.
+    BOOST_CHECK_EQUAL(verdict(*block, [](CMutableTransaction& cb) { cb.vout[0].nValue -= 1; }), "accepted");
+
+    // A block this node has already applied is read again at startup, when
+    // the state it was checked against is gone: its payments are not compared
+    // again, their form still is, and what they create is still read.
+    const auto changed{[&](const std::function<void(CMutableTransaction&)>& change) {
+        CBlock other{*block};
+        CMutableTransaction coinbase{*other.vtx[0]};
+        change(coinbase);
+        other.vtx[0] = MakeTransactionRef(std::move(coinbase));
+        return other;
+    }};
+    const CBlock without{changed([&](CMutableTransaction& cb) {
+        const size_t at{first_marker(cb)};
+        cb.vout.erase(cb.vout.begin() + at, cb.vout.begin() + at + 4);
+    })};
+    const CBlock unreadable{changed([&](CMutableTransaction& cb) { cb.vout[first_marker(cb)].scriptPubKey = OConsensus::PayMarkerScript("OUSD", 400); })};
+    OConsensus::CoinbasePay pay;
+    BlockValidationState applied, compared, form, as_built;
+    BOOST_CHECK(OMeasurement::CheckBlockPayments(without, TipTime(), /*recompute=*/false, pay, applied));
+    BOOST_CHECK(applied.IsValid());
+    BOOST_CHECK(!OMeasurement::CheckBlockPayments(without, TipTime(), /*recompute=*/true, pay, compared));
+    BOOST_CHECK_EQUAL(compared.GetRejectReason(), "bad-o-pay-mismatch");
+    BOOST_CHECK(!OMeasurement::CheckBlockPayments(unreadable, TipTime(), /*recompute=*/false, pay, form));
+    BOOST_CHECK_EQUAL(form.GetRejectReason(), "bad-o-pay-malformed");
+    BOOST_CHECK(OMeasurement::CheckBlockPayments(*block, TipTime(), /*recompute=*/false, pay, as_built));
+    BOOST_CHECK_EQUAL(pay.total, 4800 + 2800 + 2800);
 }
 
 // A measurement its validators refuse is owed to nobody; nor one the third
@@ -2148,7 +2313,29 @@ BOOST_FIXTURE_TEST_CASE(the_answers_arrive_in_a_block_and_leave_with_it, Validat
 
     // Nobody else is asked for it.
     SetMockTime(t0 + 2400);
-    for (const auto& invitation : CoinbaseInvitations(*NewBlock({}, t0 + 2400))) BOOST_CHECK(invitation.measurement_id != measured);
+    const auto paying{NewBlock({}, t0 + 2400)};
+    for (const auto& invitation : CoinbaseInvitations(*paying)) BOOST_CHECK(invitation.measurement_id != measured);
+
+    // Issue #16: the block that carried the answers paid nothing for them
+    // (what a block pays is what was owed after the block before); the next
+    // one carries the three payments, which become coins of the people paid.
+    BOOST_CHECK(!Record(measured).is_paid);
+    const OConsensus::CoinbasePay carried{OConsensus::ReadCoinbasePay(paying->vtx[0]->vout)};
+    BOOST_REQUIRE_EQUAL(carried.outputs.size(), 4U);
+    BOOST_REQUIRE(Submit(paying));
+    BOOST_CHECK(Record(measured).is_paid);
+    int coins_of_the_measurer{0};
+    for (uint32_t i = 0; i < paying->vtx[0]->vout.size(); ++i) {
+        if (!carried.is_pay[i] || paying->vtx[0]->vout[i].nValue == 0) continue;
+        LOCK(cs_main);
+        const auto coin{m_node.chainman->ActiveChainstate().CoinsTip().GetCoin(COutPoint{paying->vtx[0]->GetHash(), i})};
+        BOOST_REQUIRE_MESSAGE(coin.has_value(), "a payment a block carried is not a coin");
+        BOOST_CHECK(coin->out == paying->vtx[0]->vout[i]);
+        if (coin->out.scriptPubKey == GetScriptForDestination(PKHash(m_measurer))) ++coins_of_the_measurer;
+    }
+    BOOST_CHECK_EQUAL(coins_of_the_measurer, 1);
+    SetMockTime(t0 + 3000);
+    BOOST_CHECK(OConsensus::ReadCoinbasePay(NewBlock({}, t0 + 3000)->vtx[0]->vout).outputs.empty());
 }
 
 // ---------------------------------------------------------------------------

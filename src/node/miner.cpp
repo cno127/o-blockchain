@@ -20,6 +20,7 @@
 #include <consensus/currency_exchange.h>
 #include <measurement/measurement_system.h>
 #include <measurement/o_block_invitations.h>
+#include <measurement/o_block_payments.h>
 #include <primitives/o_transactions.h>
 #include <deploymentstatus.h>
 #include <logging.h>
@@ -169,6 +170,15 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
                                                 chainparams.GetConsensus().o_min_measurer_pool)};
     for (const CTxOut& output : invitation_outputs) nBlockWeight += WITNESS_SCALE_FACTOR * ::GetSerializeSize(output);
 
+    // O Blockchain (#16): the payments of the measurements owed after the
+    // previous block. Their room and their signature operations are set aside
+    // before transactions are chosen.
+    const std::vector<CTxOut> payment_outputs{OMeasurement::ExpectedPaymentOutputs(pindexPrev->GetBlockTime())};
+    for (const CTxOut& output : payment_outputs) {
+        nBlockWeight += WITNESS_SCALE_FACTOR * ::GetSerializeSize(output);
+        nBlockSigOpsCost += WITNESS_SCALE_FACTOR * output.scriptPubKey.GetSigOpCount(/*fAccurate=*/false);
+    }
+
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     if (m_mempool) {
@@ -219,22 +229,18 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
         LogPrintf("O Mining: %d invitations to measure added to the reward transaction at height %d\n",
                   static_cast<int>(invitation_outputs.size()), nHeight);
     }
+    // The payments of measurements, after the invitations. They were paid
+    // before by transactions of their own added here, which no node checked
+    // and which never held anything (consensus/measurement_rewards.cpp).
+    if (!payment_outputs.empty()) {
+        CMutableTransaction with_payments{*pblock->vtx[0]};
+        with_payments.vout.insert(with_payments.vout.end(), payment_outputs.begin(), payment_outputs.end());
+        pblock->vtx[0] = MakeTransactionRef(std::move(with_payments));
+        LogPrintf("O Mining: %d outputs for the payments of measurements added to the reward transaction at height %d\n",
+                  static_cast<int>(payment_outputs.size()), nHeight);
+    }
     pblocktemplate->vchCoinbaseCommitment = m_chainstate.m_chainman.GenerateCoinbaseCommitment(*pblock, pindexPrev);
 
-    // O Blockchain: Add measurement reward transactions
-    auto measurement_reward_txs = OConsensus::g_measurement_rewards_manager.CreateMeasurementRewardTransactions(*pblock, nHeight);
-    
-    for (const auto& reward_tx : measurement_reward_txs) {
-        // Add measurement reward transaction to block template
-        pblock->vtx.push_back(MakeTransactionRef(reward_tx));
-        nBlockTx++;
-    }
-    
-    if (!measurement_reward_txs.empty()) {
-        LogPrintf("O Mining: Added %d measurement reward transactions to block template at height %d\n",
-                  static_cast<int>(measurement_reward_txs.size()), nHeight);
-    }
-    
     LogPrintf("CreateNewBlock(): block weight: %u txs: %u fees: %ld sigops %d\n", GetBlockWeight(*pblock), nBlockTx, nFees, nBlockSigOpsCost);
 
     // Fill in header

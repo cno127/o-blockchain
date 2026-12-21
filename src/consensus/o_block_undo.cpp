@@ -354,7 +354,12 @@ bool ApplyOBlockState(const CBlock& block, const CBlockIndex* pindex)
         OJournalNoteAhead();
         NoteOBlockRecords(block);
         NoteSilentSeats(pindex->GetBlockTime());
+        const int64_t previous_block_time{pindex->pprev ? pindex->pprev->GetBlockTime() : 0};
+        NotePaidMeasurements(previous_block_time);
         OJournalStoreNoted();
+        // The measurements the block pays, from the state it was checked
+        // against: before anything else of the block is written.
+        MarkMeasurementsPaid(previous_block_time);
         // The seats of the validators who did not answer in their time, before the block's own answers are read.
         ReleaseSilentSeats(pindex->GetBlockTime());
         // A transaction the O rules do not accept is skipped: that is not a failure.
