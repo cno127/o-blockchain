@@ -19,6 +19,7 @@
 #include <chainparams.h>
 #include <consensus/brightid_integration.h>
 #include <consensus/o_block_undo.h>
+#include <consensus/o_coinbase_pay.h>
 #include <consensus/o_brightid_db.h>
 #include <consensus/o_tx_validation.h>
 #include <consensus/stabilization_consensus.h>
@@ -1912,6 +1913,48 @@ BOOST_FIXTURE_TEST_CASE(the_second_yes_makes_a_measurement_owed_to_its_measurer_
         BOOST_CHECK(!payment.offline);
     }
     BOOST_CHECK(!Record(measured).is_paid);
+}
+
+// The block carries the payments (issue #16). The block built on a state in
+// which a measurement is owed carries, on its reward transaction, the payments
+// of its measurer and of its two validators; the node that accepts the block
+// marks the measurement paid, so the block after carries nothing for it; taking
+// the block off the chain makes it owed again.
+// Before: no block carried a payment and nothing was ever marked paid.
+BOOST_FIXTURE_TEST_CASE(the_block_after_the_second_yes_carries_the_payments, ValidationSetup)
+{
+    const auto owed{[this] {
+        return OMeasurement::BlockPayments(*OConsensus::g_brightid_db, *OMeasurement::g_measurement_db, TipTime());
+    }};
+    const uint256 measured{Measured()};
+    Seat(measured, m_v1, 1, t0 + DAY);
+    Seat(measured, m_v2, 2, t0 + DAY);
+    BOOST_REQUIRE(Answer(measured, m_v1, /*yes=*/true, t0 + 600));
+    BOOST_REQUIRE(Answer(measured, m_v2, /*yes=*/true, t0 + 1200));
+    const std::vector<CTxOut> expected{OMeasurement::PaymentOutputs(owed())};
+    BOOST_REQUIRE_EQUAL(expected.size(), 4U); // the marker of OUSD and three payments
+    const uint256 state_before{OMeasurement::g_measurement_db->GetStateHash()};
+
+    const auto block{NewBlock({})};
+    const OConsensus::CoinbasePay carried{OConsensus::ReadCoinbasePay(block->vtx[0]->vout)};
+    BOOST_CHECK_MESSAGE(carried.well_formed && carried.outputs == expected,
+                        "the block built after the second yes carries " << carried.outputs.size() << " payment outputs, not " << expected.size());
+    BOOST_CHECK_EQUAL(carried.total, 4800 + 2800 + 2800);
+    BOOST_REQUIRE(Submit(block));
+    BOOST_CHECK_MESSAGE(Record(measured).is_paid, "the block that carries the payments of a measurement does not mark it paid");
+    BOOST_CHECK(owed().empty());
+
+    // The block after carries nothing for it.
+    const auto next{NewBlock({})};
+    BOOST_CHECK(OConsensus::ReadCoinbasePay(next->vtx[0]->vout).outputs.empty());
+
+    // Off the chain: owed again, the database as it was. Back on: paid.
+    DisconnectTip();
+    BOOST_CHECK(!Record(measured).is_paid);
+    BOOST_CHECK(OMeasurement::PaymentOutputs(owed()) == expected);
+    BOOST_CHECK(OMeasurement::g_measurement_db->GetStateHash() == state_before);
+    ReconnectTip();
+    BOOST_CHECK_MESSAGE(Record(measured).is_paid, "the block put back on the chain does not mark the measurement paid");
 }
 
 // A measurement its validators refuse is owed to nobody; nor one the third
