@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <measurement/measurement_system.h>
+#include <measurement/o_measurement_pay.h>
 #include <measurement/o_measurement_db.h>
 #include <consensus/user_consensus.h>
 #include <consensus/currency_lifecycle.h>
@@ -1019,37 +1020,32 @@ CAmount MeasurementSystem::CalculateReward(MeasurementType type, double user_rep
 {
     CAmount base_reward = 0;
     
+    // The base amounts of measurement/o_measurement_pay.h, without the launch
+    // multiplier. Nothing on the chain is paid from this function.
+    using OMeasurementPay::BaseAmount;
+    using OMeasurementPay::Work;
     switch (type) {
+        // The type alone does not say online or offline: the online amount.
         case MeasurementType::WATER_PRICE:
-            base_reward = Rewards::WATER_PRICE_MEASUREMENT;
-            break;
-        case MeasurementType::WATER_PRICE_OFFLINE_VALIDATION:
-            base_reward = Rewards::WATER_PRICE_OFFLINE_VALIDATION;
-            break;
         case MeasurementType::EXCHANGE_RATE:
-            base_reward = Rewards::EXCHANGE_RATE_MEASUREMENT;
+        case MeasurementType::ONLINE_WATER_PRICE_MEASUREMENT:
+        case MeasurementType::ONLINE_EXCHANGE_RATE_MEASUREMENT:
+            base_reward = BaseAmount(Work::MEASUREMENT, /*offline=*/false);
             break;
-        case MeasurementType::EXCHANGE_RATE_OFFLINE_VALIDATION:
-            base_reward = Rewards::EXCHANGE_RATE_OFFLINE_VALIDATION;
-            break;
-        case MeasurementType::URL_SUBMISSION:
-            base_reward = Rewards::URL_SUBMISSION;
+        case MeasurementType::OFFLINE_WATER_PRICE_MEASUREMENT:
+        case MeasurementType::OFFLINE_EXCHANGE_RATE_MEASUREMENT:
+            base_reward = BaseAmount(Work::MEASUREMENT, /*offline=*/true);
             break;
         case MeasurementType::ONLINE_WATER_PRICE_VALIDATION:
         case MeasurementType::ONLINE_EXCHANGE_VALIDATION:
-            base_reward = Rewards::ONLINE_VALIDATION;
+            base_reward = BaseAmount(Work::VALIDATION, /*offline=*/false);
             break;
-        case MeasurementType::ONLINE_WATER_PRICE_MEASUREMENT:
-            base_reward = Rewards::WATER_PRICE_MEASUREMENT;
+        case MeasurementType::WATER_PRICE_OFFLINE_VALIDATION:
+        case MeasurementType::EXCHANGE_RATE_OFFLINE_VALIDATION:
+            base_reward = BaseAmount(Work::VALIDATION, /*offline=*/true);
             break;
-        case MeasurementType::OFFLINE_WATER_PRICE_MEASUREMENT:
-            base_reward = Rewards::WATER_PRICE_MEASUREMENT;
-            break;
-        case MeasurementType::ONLINE_EXCHANGE_RATE_MEASUREMENT:
-            base_reward = Rewards::EXCHANGE_RATE_MEASUREMENT;
-            break;
-        case MeasurementType::OFFLINE_EXCHANGE_RATE_MEASUREMENT:
-            base_reward = Rewards::EXCHANGE_RATE_MEASUREMENT;
+        case MeasurementType::URL_SUBMISSION:
+            base_reward = Rewards::URL_SUBMISSION;
             break;
     }
     

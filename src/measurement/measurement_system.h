@@ -122,6 +122,7 @@ struct WaterPriceMeasurement {
     bool is_validated;               // Whether validated by other users
     std::vector<CPubKey> validators; // The invited validators who said yes
     std::vector<CPubKey> validators_against; // The invited validators who said no
+    bool is_paid{false};             // Its payment was carried by a block (issue #16)
     double confidence_score;         // Confidence score (0.0 to 1.0)
     uint256 invite_id;               // Invitation that prompted this measurement
     MeasurementSource source;        // Source type (user/bot, online/offline)
@@ -145,7 +146,7 @@ struct WaterPriceMeasurement {
                   volume_int, obj.volume_unit, obj.price_per_liter, obj.volume_microliters,
                   obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp, obj.block_height,
                   obj.is_validated, obj.validators, confidence_int, obj.invite_id,
-                  source_val, obj.auto_validation, obj.validators_against);
+                  source_val, obj.auto_validation, obj.validators_against, obj.is_paid);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.volume = static_cast<double>(volume_int) / 1000000.0);
@@ -171,6 +172,7 @@ struct ExchangeRateMeasurement {
     bool is_validated;               // Whether validated
     std::vector<CPubKey> validators; // The invited validators who said yes
     std::vector<CPubKey> validators_against; // The invited validators who said no
+    bool is_paid{false};             // Its payment was carried by a block (issue #16)
     uint256 invite_id;               // Invitation ID
     MeasurementSource source;        // Source type (user/bot, online/offline)
     AutomatedValidationInfo auto_validation; // Automated validation results
@@ -190,7 +192,7 @@ struct ExchangeRateMeasurement {
         READWRITE(obj.measurement_id, obj.submitter, obj.from_currency, obj.to_currency,
                   exchange_rate_int, obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp,
                   obj.block_height, obj.is_validated, obj.validators, obj.invite_id,
-                  source_val, obj.auto_validation, obj.validators_against);
+                  source_val, obj.auto_validation, obj.validators_against, obj.is_paid);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.source = static_cast<MeasurementSource>(source_val));
@@ -426,23 +428,10 @@ struct DailyAverage {
     }
 };
 
-/** Reward amounts for different measurement types */
+/** What a URL submission shows as its reward. The amounts paid for a
+ *  measurement and for a validation are in measurement/o_measurement_pay.h. */
 namespace Rewards {
-    // O Blockchain uses 2 decimal places (100 cents per O)
-    // This allows precision for water prices like $1.50, $2.25, etc.
-    // Reward structure based on effort and value provided:
-    // - Initial measurements: Base reward for data collection
-    // - Online validation: Low effort, remote verification
-    // - Offline validation: High effort, requires physical travel and verification
-    
-    static constexpr CAmount WATER_PRICE_MEASUREMENT = 5000;     // 50.00 O (~$50-100, initial measurement)
-    static constexpr CAmount EXCHANGE_RATE_MEASUREMENT = 5000;   // 50.00 O (~$50-100, initial measurement)
-    static constexpr CAmount URL_SUBMISSION = 2000;              // 20.00 O (~$20-40, valuable one-time contribution)
-    
-    // Validation rewards - significantly higher for offline due to travel requirements
-    static constexpr CAmount ONLINE_VALIDATION = 1000;           // 10.00 O (~$10-20, remote verification)
-    static constexpr CAmount WATER_PRICE_OFFLINE_VALIDATION = 8000;      // 80.00 O (~$80-160, requires travel + verification)
-    static constexpr CAmount EXCHANGE_RATE_OFFLINE_VALIDATION = 8000;    // 80.00 O (~$80-160, requires travel + verification)
+    static constexpr CAmount URL_SUBMISSION = 2000;              // 20.00 O; not among the amounts decided on 20 December 2026
 }
 
 /** Configuration parameters */

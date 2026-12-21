@@ -135,11 +135,13 @@ add_executable(test_bitcoin
   o_key_tests.cpp
   o_signature_format_tests.cpp
   o_pow_pob_tests.cpp
+  o_measurement_pay_tests.cpp
   o_reward_tests.cpp
   o_relay_size_tests.cpp
   o_container_tests.cpp
   o_cross_rate_tests.cpp
   o_block_invitations_tests.cpp
+  o_block_payments_tests.cpp
   o_invitation_draw_tests.cpp
   o_monetary_state_tests.cpp
   o_mint_amount_tests.cpp
