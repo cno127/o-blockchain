@@ -299,6 +299,24 @@ BOOST_AUTO_TEST_CASE(the_list_of_what_is_owed_follows_the_records)
     BOOST_CHECK(Payments().empty());
 }
 
+// An erased record leaves nothing behind: the database is what it was before
+// the record (its fingerprint covers every key, the keys of what is owed too).
+BOOST_AUTO_TEST_CASE(an_erased_measurement_leaves_no_key_of_what_is_owed)
+{
+    const uint256 empty{measurements.GetStateHash()};
+    const WaterPriceMeasurement water{Water(1, NOW - HOUR, 1, {2, 3})};
+    Store(water);
+    BOOST_CHECK(measurements.GetStateHash() != empty);
+    BOOST_REQUIRE(measurements.EraseWaterPrice(water.measurement_id));
+    BOOST_CHECK(measurements.GetStateHash() == empty);
+
+    const ExchangeRateMeasurement rate{Rate(2, NOW - HOUR, 1, {2, 3})};
+    Store(rate);
+    BOOST_CHECK(measurements.GetStateHash() != empty);
+    BOOST_REQUIRE(measurements.EraseExchangeRate(rate.measurement_id));
+    BOOST_CHECK(measurements.GetStateHash() == empty);
+}
+
 // The multiplier is that of the currency of the measurement: 1,000 eligible
 // users in OUSD (times 3: 36 O and 21 O), three in OEUR (times 4: 48 O and 28 O).
 BOOST_AUTO_TEST_CASE(the_multiplier_follows_the_number_of_users_of_the_currency)
