@@ -75,6 +75,17 @@ RangeKey WaitingKey(int64_t timestamp, const uint256& id) { return RangeKey{DB_A
 constexpr uint8_t WAITING_WATER{0};
 constexpr uint8_t WAITING_RATE{1};
 
+//! One key per measurement owed its payment, in the order of the dates. The value says which table it is in.
+RangeKey DueKey(int64_t timestamp, const uint256& id) { return RangeKey{DB_PAYMENT_DUE, "", TimeKey(timestamp), id}; }
+
+//! A measurement is owed its payment when an invited person made it (it names
+//! its invitation), two of its invited validators said yes, and it was not paid.
+template <typename Measurement>
+bool PaymentIsDue(const Measurement& m)
+{
+    return !m.invite_id.IsNull() && !m.is_paid && ValidationAccepts(m.validators.size(), m.validators_against.size());
+}
+
 //! The invitations to validate a measurement, `except` left out.
 std::vector<uint256> SeatsOf(CDBWrapper& db, const uint256& measurement_id, const uint256* except = nullptr)
 {
@@ -156,10 +167,12 @@ void PutWater(CDBWrapper& db, CDBBatch& batch, const uint256& id, const WaterPri
     if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) {
         batch.Erase(WaterKey(old, id));
         batch.Erase(WaitingKey(old.timestamp, id));
+        batch.Erase(DueKey(old.timestamp, id));
     }
     batch.Write(std::make_pair(DB_WATER_PRICE, id), m);
     batch.Write(WaterKey(m, id), uint8_t{1});
     if (Waits(m, CountSeats(db, id))) batch.Write(WaitingKey(m.timestamp, id), WAITING_WATER);
+    if (PaymentIsDue(m)) batch.Write(DueKey(m.timestamp, id), WAITING_WATER);
 }
 
 void DropWater(CDBWrapper& db, CDBBatch& batch, const uint256& id)
@@ -168,6 +181,7 @@ void DropWater(CDBWrapper& db, CDBBatch& batch, const uint256& id)
     if (db.Read(std::make_pair(DB_WATER_PRICE, id), old)) {
         batch.Erase(WaterKey(old, id));
         batch.Erase(WaitingKey(old.timestamp, id));
+        batch.Erase(DueKey(old.timestamp, id));
     }
     batch.Erase(std::make_pair(DB_WATER_PRICE, id));
 }
@@ -178,10 +192,12 @@ void PutRate(CDBWrapper& db, CDBBatch& batch, const uint256& id, const ExchangeR
     if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) {
         batch.Erase(RateKey(old, id));
         batch.Erase(WaitingKey(old.timestamp, id));
+        batch.Erase(DueKey(old.timestamp, id));
     }
     batch.Write(std::make_pair(DB_EXCHANGE_RATE, id), m);
     batch.Write(RateKey(m, id), uint8_t{1});
     if (Waits(m, CountSeats(db, id))) batch.Write(WaitingKey(m.timestamp, id), WAITING_RATE);
+    if (PaymentIsDue(m)) batch.Write(DueKey(m.timestamp, id), WAITING_RATE);
 }
 
 void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
@@ -190,6 +206,7 @@ void DropRate(CDBWrapper& db, CDBBatch& batch, const uint256& id)
     if (db.Read(std::make_pair(DB_EXCHANGE_RATE, id), old)) {
         batch.Erase(RateKey(old, id));
         batch.Erase(WaitingKey(old.timestamp, id));
+        batch.Erase(DueKey(old.timestamp, id));
     }
     batch.Erase(std::make_pair(DB_EXCHANGE_RATE, id));
 }
@@ -640,6 +657,40 @@ void CMeasurementDB::ForEachAwaitingValidators(const std::function<bool(const Aw
             if (invite.HoldsSeat()) ++waiting.held;
         }
         if (!visit(waiting)) break;
+    }
+}
+
+void CMeasurementDB::ForEachPaymentDue(const std::function<bool(const PaymentDue&)>& visit) const
+{
+    LOCK(m_db_mutex);
+    std::unique_ptr<CDBIterator> iterator(m_db->NewIterator());
+    for (iterator->Seek(RangeKey{DB_PAYMENT_DUE, "", 0, uint256{}}); iterator->Valid(); iterator->Next()) {
+        RangeKey key;
+        if (!iterator->GetKey(key) || key.prefix != DB_PAYMENT_DUE) break;
+        uint8_t table{WAITING_WATER};
+        if (!iterator->GetValue(table)) continue;
+        PaymentDue due;
+        due.measurement_id = key.id;
+        if (table == WAITING_RATE) {
+            ExchangeRateMeasurement m;
+            if (!m_db->Read(std::make_pair(DB_EXCHANGE_RATE, key.id), m)) continue;
+            due.type = MeasurementType::EXCHANGE_RATE;
+            due.measurer = m.submitter;
+            due.o_currency = m.from_currency;
+            due.offline = false;
+            due.validators = m.validators;
+            due.validators_against = m.validators_against;
+        } else {
+            WaterPriceMeasurement m;
+            if (!m_db->Read(std::make_pair(DB_WATER_PRICE, key.id), m)) continue;
+            due.type = MeasurementType::WATER_PRICE;
+            due.measurer = m.submitter;
+            due.o_currency = "O" + m.currency_code;
+            due.offline = m.source == MeasurementSource::USER_OFFLINE;
+            due.validators = m.validators;
+            due.validators_against = m.validators_against;
+        }
+        if (!visit(due)) break;
     }
 }
 

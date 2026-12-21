@@ -122,6 +122,7 @@ struct WaterPriceMeasurement {
     bool is_validated;               // Whether validated by other users
     std::vector<CPubKey> validators; // The invited validators who said yes
     std::vector<CPubKey> validators_against; // The invited validators who said no
+    bool is_paid{false};             // Its payment was carried by a block (issue #16)
     double confidence_score;         // Confidence score (0.0 to 1.0)
     uint256 invite_id;               // Invitation that prompted this measurement
     MeasurementSource source;        // Source type (user/bot, online/offline)
@@ -145,7 +146,7 @@ struct WaterPriceMeasurement {
                   volume_int, obj.volume_unit, obj.price_per_liter, obj.volume_microliters,
                   obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp, obj.block_height,
                   obj.is_validated, obj.validators, confidence_int, obj.invite_id,
-                  source_val, obj.auto_validation, obj.validators_against);
+                  source_val, obj.auto_validation, obj.validators_against, obj.is_paid);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.volume = static_cast<double>(volume_int) / 1000000.0);
@@ -171,6 +172,7 @@ struct ExchangeRateMeasurement {
     bool is_validated;               // Whether validated
     std::vector<CPubKey> validators; // The invited validators who said yes
     std::vector<CPubKey> validators_against; // The invited validators who said no
+    bool is_paid{false};             // Its payment was carried by a block (issue #16)
     uint256 invite_id;               // Invitation ID
     MeasurementSource source;        // Source type (user/bot, online/offline)
     AutomatedValidationInfo auto_validation; // Automated validation results
@@ -190,7 +192,7 @@ struct ExchangeRateMeasurement {
         READWRITE(obj.measurement_id, obj.submitter, obj.from_currency, obj.to_currency,
                   exchange_rate_int, obj.location, obj.source_url, obj.proof_image_hash, obj.timestamp,
                   obj.block_height, obj.is_validated, obj.validators, obj.invite_id,
-                  source_val, obj.auto_validation, obj.validators_against);
+                  source_val, obj.auto_validation, obj.validators_against, obj.is_paid);
         
         // On read, convert back from int64_t to double
         SER_READ(obj, obj.source = static_cast<MeasurementSource>(source_val));

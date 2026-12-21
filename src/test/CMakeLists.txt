@@ -141,6 +141,7 @@ add_executable(test_bitcoin
   o_container_tests.cpp
   o_cross_rate_tests.cpp
   o_block_invitations_tests.cpp
+  o_block_payments_tests.cpp
   o_invitation_draw_tests.cpp
   o_monetary_state_tests.cpp
   o_mint_amount_tests.cpp

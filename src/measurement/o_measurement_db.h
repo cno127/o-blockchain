@@ -33,6 +33,7 @@ static constexpr uint8_t DB_INVITE_OPEN_BY_LANE = 'K'; // The same, for the invi
 static constexpr uint8_t DB_VALIDATION_SEAT = 'S';     // Index: measurement, invitation to validate it
 static constexpr uint8_t DB_SEAT_BY_END = 'X';         // Index: the seats held and not answered, by the end of their time
 static constexpr uint8_t DB_AWAITING_VALIDATORS = 'V'; // Index: the measurements that wait for validators, by date
+static constexpr uint8_t DB_PAYMENT_DUE = 'P';         // Index: the measurements owed their payment, by date
 static constexpr uint8_t DB_MEASUREMENT_STATS = 's';  // Statistics
 static constexpr uint8_t DB_MEASUREMENT_VERSION = 'v'; // Database version
 
@@ -176,6 +177,24 @@ public:
      *  one key per invitation to validate (measurement, invitation), one key
      *  per measurement while it waits. */
     void ForEachAwaitingValidators(const std::function<bool(const AwaitingValidation&)>& visit) const;
+
+    /** A measurement that is owed its payment (issue #16): an invited person
+     *  made it, two of its invited validators said yes, and it was not paid. */
+    struct PaymentDue {
+        uint256 measurement_id;
+        MeasurementType type{MeasurementType::WATER_PRICE}; //!< WATER_PRICE or EXCHANGE_RATE
+        CPubKey measurer;
+        std::string o_currency;              //!< "OUSD"
+        bool offline{false};                 //!< an offline measurement: the offline amounts
+        std::vector<CPubKey> validators;     //!< the invited validators who said yes, in the order their answers were read
+        std::vector<CPubKey> validators_against; //!< those who said no
+    };
+
+    /** The measurements owed their payment, the one measured first first (by
+     *  the date of the measurement, then by its id), until `visit` answers
+     *  false. Read from one small index (one key per measurement owed) kept
+     *  beside the records by every write and erase of a measurement. */
+    void ForEachPaymentDue(const std::function<bool(const PaymentDue&)>& visit) const;
 
     /** The index of the invitations: one small key per invitation (kind and
      *  currency, date, id), and a second one while it has not served, kept
