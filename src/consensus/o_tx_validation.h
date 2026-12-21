@@ -51,6 +51,17 @@ void NoteOBlockRecords(const CBlock& block);
 void NoteSilentSeats(int64_t block_time);
 int ReleaseSilentSeats(int64_t block_time);
 
+/** Issue #16, a measurement is paid once. The measurements whose payments the
+ *  block carries (those owed after the block before: OMeasurement::
+ *  PaidMeasurements, the list the block was checked against) are marked paid
+ *  before the block's own messages are read, so an answer read in this block
+ *  makes a measurement owed for the NEXT block. `previous_block_time` is the
+ *  time of the block before. NotePaidMeasurements notes them in the open
+ *  journal, nothing written; MarkMeasurementsPaid writes the marks, says how
+ *  many, and throws when one cannot be written. */
+void NotePaidMeasurements(int64_t previous_block_time);
+int MarkMeasurementsPaid(int64_t previous_block_time);
+
 /** The record kept for a water price carried by a transaction. The price keeps
  *  its scale (millionths of the fiat unit, OMeasurement::WATER_PRICE_UNITS). */
 OMeasurement::WaterPriceMeasurement WaterPriceRecordFromTx(const OTransactions::CWaterPriceMeasurementData& data, int height, int64_t block_time);

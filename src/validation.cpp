@@ -20,6 +20,7 @@
 #include <consensus/validation.h>
 #include <consensus/o_block_undo.h>
 #include <measurement/o_block_invitations.h>
+#include <measurement/o_block_payments.h>
 #include <measurement/measurement_system.h>
 #include <consensus/stabilization_mining.h>
 #include <consensus/stabilization_coins.h>
@@ -2776,10 +2777,20 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         LogPrintf("O Invitations: block refused at height %d: %s\n", pindex->nHeight, state.ToString());
     }
 
+    // O Blockchain (#16): the payments of the measurements owed after the
+    // previous block travel in the reward transaction too
+    // (measurement/o_block_payments.h), and must be the ones this node
+    // computes. A block already applied: their form only.
+    OConsensus::CoinbasePay o_pay;
+    const bool o_pay_ok{OMeasurement::CheckBlockPayments(block, pindex->pprev ? pindex->pprev->GetBlockTime() : 0,
+                                                         o_recompute_mint, o_pay, state)};
+    if (!o_pay_ok) LogPrintf("O Payments: block refused at height %d: %s\n", pindex->nHeight, state.ToString());
+
     // O Blockchain (#16): the limit applies to the miner's own outputs. The
-    // mint is not part of it: it is checked above, output for output.
+    // mint is not part of it: it is checked above, output for output. Nor are
+    // the payments of measurements, once they are the ones checked above.
     CAmount blockReward = nFees + GetBlockSubsidy(pindex->nHeight, params.GetConsensus());
-    const CAmount o_miner_value{o_mint.well_formed ? o_mint.miner_value : block.vtx[0]->GetValueOut()};
+    const CAmount o_miner_value{(o_mint.well_formed ? o_mint.miner_value : block.vtx[0]->GetValueOut()) - (o_pay_ok ? o_pay.total : 0)};
     if (o_miner_value > blockReward && state.IsValid()) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-amount",
                       strprintf("coinbase pays too much (actual=%d vs limit=%d)", o_miner_value, blockReward));

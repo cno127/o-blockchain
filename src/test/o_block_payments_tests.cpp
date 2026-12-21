@@ -408,6 +408,14 @@ BOOST_AUTO_TEST_CASE(the_payments_of_one_measurement)
     BOOST_REQUIRE_EQUAL(online.size(), 3U);
     CheckPayment(online[0], uint256{7}, "OJPY", 1, Work::MEASUREMENT, 2400);
     CheckPayment(online[1], uint256{7}, "OJPY", 2, Work::VALIDATION, 1400);
+
+    // A record with a third yes (the node never writes one: a third validator
+    // is drawn only after a yes and a no): the first two are paid, so that a
+    // block never carries more than three payments for a measurement.
+    due.validators = {Key(2), Key(3), Key(5)};
+    const auto capped{PaymentsOf(due, 10'000)};
+    BOOST_REQUIRE_EQUAL(capped.size(), 3U);
+    CheckPayment(capped[2], uint256{7}, "OJPY", 3, Work::VALIDATION, 1400);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
