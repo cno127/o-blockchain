@@ -426,23 +426,10 @@ struct DailyAverage {
     }
 };
 
-/** Reward amounts for different measurement types */
+/** What a URL submission shows as its reward. The amounts paid for a
+ *  measurement and for a validation are in measurement/o_measurement_pay.h. */
 namespace Rewards {
-    // O Blockchain uses 2 decimal places (100 cents per O)
-    // This allows precision for water prices like $1.50, $2.25, etc.
-    // Reward structure based on effort and value provided:
-    // - Initial measurements: Base reward for data collection
-    // - Online validation: Low effort, remote verification
-    // - Offline validation: High effort, requires physical travel and verification
-    
-    static constexpr CAmount WATER_PRICE_MEASUREMENT = 5000;     // 50.00 O (~$50-100, initial measurement)
-    static constexpr CAmount EXCHANGE_RATE_MEASUREMENT = 5000;   // 50.00 O (~$50-100, initial measurement)
-    static constexpr CAmount URL_SUBMISSION = 2000;              // 20.00 O (~$20-40, valuable one-time contribution)
-    
-    // Validation rewards - significantly higher for offline due to travel requirements
-    static constexpr CAmount ONLINE_VALIDATION = 1000;           // 10.00 O (~$10-20, remote verification)
-    static constexpr CAmount WATER_PRICE_OFFLINE_VALIDATION = 8000;      // 80.00 O (~$80-160, requires travel + verification)
-    static constexpr CAmount EXCHANGE_RATE_OFFLINE_VALIDATION = 8000;    // 80.00 O (~$80-160, requires travel + verification)
+    static constexpr CAmount URL_SUBMISSION = 2000;              // 20.00 O; not among the amounts decided on 20 December 2026
 }
 
 /** Configuration parameters */
