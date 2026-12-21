@@ -8,6 +8,7 @@
 #include <consensus/amount.h>
 #include <measurement/o_measurement_db.h>
 #include <measurement/o_measurement_pay.h>
+#include <primitives/transaction.h>
 #include <pubkey.h>
 #include <uint256.h>
 
@@ -83,6 +84,12 @@ std::vector<MeasurementPayment> PaymentsOf(const CMeasurementDB::PaymentDue& due
  *  time of the block before; nothing without one. */
 std::vector<MeasurementPayment> BlockPayments(const OConsensus::CIdentityUserDB& identity_db,
                                               const CMeasurementDB& measurement_db, int64_t previous_block_time);
+
+/** The outputs that carry these payments on a reward transaction
+ *  (consensus/o_coinbase_pay.h): one group per currency, the currencies in
+ *  the order of their codes; inside a group the payments keep their order.
+ *  Each payment goes to the key of its payee (pay to key hash). */
+std::vector<CTxOut> PaymentOutputs(const std::vector<MeasurementPayment>& payments);
 
 } // namespace OMeasurement
 

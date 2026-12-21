@@ -4,7 +4,9 @@
 
 #include <measurement/o_block_payments.h>
 
+#include <addresstype.h>
 #include <consensus/o_brightid_db.h>
+#include <consensus/o_coinbase_pay.h>
 #include <measurement/o_invitation_draw.h>
 
 #include <map>
@@ -42,6 +44,18 @@ std::vector<MeasurementPayment> BlockPayments(const OConsensus::CIdentityUserDB&
         return true;
     });
     return payments;
+}
+
+static_assert(OConsensus::PAY_OUTPUTS_PER_BLOCK == 3 * PAID_MEASUREMENTS_MAX_PER_BLOCK,
+              "a block carries the three payments of every measurement it pays");
+
+std::vector<CTxOut> PaymentOutputs(const std::vector<MeasurementPayment>& payments)
+{
+    std::map<std::string, std::vector<CTxOut>> by_currency;
+    for (const MeasurementPayment& payment : payments) {
+        by_currency[payment.o_currency].emplace_back(payment.amount, GetScriptForDestination(PKHash(payment.payee)));
+    }
+    return OConsensus::BuildPayOutputs({by_currency.begin(), by_currency.end()});
 }
 
 } // namespace OMeasurement
